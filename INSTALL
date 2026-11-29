@@ -156,6 +156,39 @@ INSTALLING SBCL
   successful build ends with a message beginning: "The build seems to
   have finished successfully...".
 
+  On x86-64 Windows, there are two additional build routes using the
+  latest Visual Studio C++ tools and Microsoft SDK. Both require an
+  existing SBCL as the cross-compilation host.
+
+  For a hybrid build using MSVC for all target C and assembly code, and
+  Git Bash plus MinGW/MSYS tools for build orchestration, start Git Bash
+  from an x64 Native Tools Command Prompt and run:
+
+    $ sh make.sh --arch=x86-64 --toolchain=msvc
+
+  The default Windows build remains the GCC/MinGW build, selected by
+  plain `sh make.sh` without --toolchain=msvc.
+
+  For a native build without MinGW or MSYS, open an x64 Native Tools
+  PowerShell with the latest Visual Studio and SDK and run:
+
+    > powershell -ExecutionPolicy Bypass -File .\make.ps1 `
+        -XCHost C:\path\to\sbcl.exe
+
+  This route uses only PowerShell, cl, ml64, link, nmake, dumpbin,
+  optional Git for version generation, and the bootstrap SBCL. It does
+  not require a shell, GNU Make, GCC, MinGW binutils, or MinGW headers.
+  make.ps1 also accepts -Prefix, -DynamicSpaceSize, -WithFeatures,
+  -WithoutFeatures, -WithoutContribs, and -NoContribs. -Resume reuses an
+  existing cold core for incremental developer builds.
+
+  To run the Lisp regression tests without MinGW after a native build:
+
+    > powershell -ExecutionPolicy Bypass -File .\tests\run-tests.ps1
+
+  Shell-specific .test.sh tests still require the existing shell test
+  harness, for example through the hybrid environment:
+
   To run the regression tests:
 
     $ cd ./tests && sh run-tests.sh
@@ -280,6 +313,7 @@ INSTALLING SBCL
 
     GNU toolchain
     Sun toolchain with GCC
+    Microsoft Visual C++ toolchain on x86-64 Windows
 
   SBCL can be compiled from source code using another ANSI-compliant
   Common Lisp implementation such as
