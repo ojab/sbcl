@@ -9,11 +9,11 @@ typedef pthread_mutex_t lock_t;
 
 // gc_assert drops out if NDEBUG is defined
 static void acquire_lock(lock_t *l) {
-    __attribute__((unused)) int r=pthread_mutex_lock(l);
+    SBCL_UNUSED int r=pthread_mutex_lock(l);
     gc_assert(!r);
 }
 static void release_lock(lock_t *l) {
-    __attribute__((unused)) int r=pthread_mutex_unlock(l);
+    SBCL_UNUSED int r=pthread_mutex_unlock(l);
     gc_assert(!r);
 }
 
@@ -33,7 +33,7 @@ static inline int cmpxchg(lock_t *l, int old, int new) {
   atomic_compare_exchange_weak(&l->grabbed, &old, new);
   return old;
 }
-static void __attribute__((unused)) acquire_lock(lock_t *l) {
+static void SBCL_UNUSED acquire_lock(lock_t *l) {
   int c;
   if ((c = cmpxchg(l, 0, 1)) != 0) {
     do {
@@ -55,7 +55,7 @@ extern int futex_wait_allowing_gc(int*,int);
  *   end-pseudo-atomic / receive-pending-interrupt
  * }
  */
-static void __attribute__((unused)) acquire_lock_allowing_gc(lock_t *l) {
+static void SBCL_UNUSED acquire_lock_allowing_gc(lock_t *l) {
   int c;
   if ((c = cmpxchg(l, 0, 1)) != 0) {
     do {
@@ -65,7 +65,7 @@ static void __attribute__((unused)) acquire_lock_allowing_gc(lock_t *l) {
   }
 }
 #endif
-static void __attribute__((unused)) release_lock(lock_t* l) {
+static void SBCL_UNUSED release_lock(lock_t* l) {
   if (atomic_fetch_sub(&l->grabbed, 1) != 1) {
     l->grabbed = 0;
     futex_wake((int*)&l->grabbed, 1);
@@ -73,7 +73,7 @@ static void __attribute__((unused)) release_lock(lock_t* l) {
 }
 #else
 #include <sched.h>
-static void __attribute__((unused)) acquire_lock(lock_t *l) {
+static void SBCL_UNUSED acquire_lock(lock_t *l) {
   int expected = 0, cycles = 0;
   /* atomic_compare_exchange_strong kindly clobbers expected for us,
    * when CAS fails. */
@@ -82,11 +82,11 @@ static void __attribute__((unused)) acquire_lock(lock_t *l) {
     if (cycles++ > 1000) sched_yield();
   }
 }
-static void __attribute__((unused)) release_lock(lock_t *l) {
+static void SBCL_UNUSED release_lock(lock_t *l) {
   atomic_store(&l->grabbed, 0);
 }
 #endif
-static int __attribute__((unused)) try_acquire_lock(lock_t *l) {
+static int SBCL_UNUSED try_acquire_lock(lock_t *l) {
   int expected = 0;
   return atomic_compare_exchange_strong(&l->grabbed, &expected, 1);
 }

@@ -252,7 +252,7 @@ static inline struct thread *get_sb_vm_thread(void)
 #endif
 }
 
-inline static int lisp_thread_p(os_context_t __attribute__((unused)) *context) {
+inline static int lisp_thread_p(os_context_t SBCL_UNUSED *context) {
 #ifdef LISP_FEATURE_SB_THREAD
 # ifdef LISP_FEATURE_GCC_TLS
     return current_thread != 0;
@@ -299,19 +299,19 @@ static inline
 void push_gcing_safety(struct gcing_safety *into)
 {
     struct thread* th = get_sb_vm_thread();
-    asm volatile ("");
+    SBCL_COMPILER_BARRIER();
     into->csp_around_foreign_call = csp_around_foreign_call(th);
     csp_around_foreign_call(th) = 0;
-    asm volatile ("");
+    SBCL_COMPILER_BARRIER();
 }
 
 static inline
 void pop_gcing_safety(struct gcing_safety *from)
 {
     struct thread* th = get_sb_vm_thread();
-    asm volatile ("");
+    SBCL_COMPILER_BARRIER();
     csp_around_foreign_call(th) = from->csp_around_foreign_call;
-    asm volatile ("");
+    SBCL_COMPILER_BARRIER();
 }
 
 #define WITH_GC_AT_SAFEPOINTS_ONLY_hygenic(var)        \

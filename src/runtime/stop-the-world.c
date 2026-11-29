@@ -34,7 +34,7 @@ atomic_bool stopping_the_world = 0;
 #ifdef LISP_FEATURE_SB_THREAD
 
 #define get_thread_state(thread) \
- (int)__sync_val_compare_and_swap(&thread->state_word.state, -1, -1)
+ (int)SBCL_SYNC_VAL_COMPARE_AND_SWAP(&thread->state_word.state, -1, -1)
 
 #if THREADS_USING_GCSIGNAL
 void
@@ -115,8 +115,8 @@ int thread_wait_until_not(int undesired_state,
 
 /* This function must not cons, because that may trigger a GC. */
 void
-sig_stop_for_gc_handler(int __attribute__((unused)) signal,
-                        siginfo_t __attribute__((unused)) *info,
+sig_stop_for_gc_handler(int SBCL_UNUSED signal,
+                        siginfo_t SBCL_UNUSED *info,
                         os_context_t *context)
 {
 
@@ -347,7 +347,7 @@ handle_foreign_call_trigger (os_context_t *context, os_vm_address_t fault_addres
  * can't have died (i.e. if ESRCH could be returned, then that implies that
  * the memory shouldn't be there) */
 
-static __attribute__((unused)) struct timespec stw_begin_realtime, stw_begin_cputime;
+static SBCL_UNUSED struct timespec stw_begin_realtime, stw_begin_cputime;
 void gc_stop_the_world()
 {
 #ifdef MEASURE_STOP_THE_WORLD_PAUSE
@@ -454,7 +454,7 @@ void gc_start_the_world()
     }
 #endif
     struct thread *th, *me = get_sb_vm_thread();
-    __attribute__((unused)) int lock_ret;
+    SBCL_UNUSED int lock_ret;
     /* if a resumed thread creates a new thread before we're done with
      * this loop, the new thread will be suspended waiting to acquire
      * the all_threads lock */

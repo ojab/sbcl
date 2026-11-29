@@ -4,7 +4,7 @@
 size_t bytes_allocated = 0;
 size_t auto_gc_trigger = 0;
 
-static void trigger_gc(__attribute__((unused)) struct thread* thread)
+static void trigger_gc(SBCL_UNUSED struct thread* thread)
 {
         /* Don't flood the system with interrupts if the need to gc is
          * already noted. This can happen for example when SUB-GC
@@ -141,7 +141,19 @@ static int verify(lispobj start, lispobj* end, struct verify_state* state, int f
  * You might want to use that as a deciding factor for dump the heap
  * to a file (which takes time, and generally isn't needed).
  * But if a particular verification fails, then do dump it */
-int verify_heap(__attribute__((unused)) lispobj* cur_thread_approx_stackptr,
+#ifndef NDEBUG
+static void verify_simple_fun(struct simple_fun *fun)
+{
+#if defined LISP_FEATURE_COMPACT_INSTANCE_HEADER
+    lispobj SBCL_UNUSED layout = funinstance_layout((lispobj *)fun);
+    gc_assert(!layout || layout == LAYOUT_OF_FUNCTION);
+#elif defined LISP_FEATURE_64_BIT
+    gc_assert((fun->header >> 32) == 0);
+#endif
+}
+#endif
+
+int verify_heap(SBCL_UNUSED lispobj* cur_thread_approx_stackptr,
                 int flags)
 {
     int verbose = gencgc_verbose | ((flags & VERIFY_VERBOSE) != 0);
@@ -276,14 +288,7 @@ static int verify_headered_object(lispobj* object, sword_t nwords,
         for (i=2; i <nheader_words; ++i) CHECK(object[i], object+i);
 #ifndef NDEBUG // avoid "unused" warnings on auto vars of for_each_simple_fun()
         // Check the SIMPLE-FUN headers
-        for_each_simple_fun(i, fheaderp, code, 1, {
-#if defined LISP_FEATURE_COMPACT_INSTANCE_HEADER
-            lispobj __attribute__((unused)) layout = funinstance_layout((lispobj*)fheaderp);
-            gc_assert(!layout || layout == LAYOUT_OF_FUNCTION);
-#elif defined LISP_FEATURE_64_BIT
-            gc_assert((fheaderp->header >> 32) == 0);
-#endif
-        });
+        for_each_simple_fun(i, fheaderp, code, 1, verify_simple_fun(fheaderp));
 #endif
 #if 0 // this looks redundant. It's checked with each pointer, no?
         bool rememberedp = header_rememberedp(code->header);
@@ -306,7 +311,7 @@ static int verify_headered_object(lispobj* object, sword_t nwords,
     }
 #if FUN_SELF_FIXNUM_TAGGED
     if (widetag == CLOSURE_WIDETAG && object[1] != 0) {
-        __attribute__((unused)) struct simple_fun* sf = (void*)(object[1] - 2*N_WORD_BYTES);
+        SBCL_UNUSED struct simple_fun* sf = (void*)(object[1] - 2*N_WORD_BYTES);
         gc_assert(header_widetag(sf->header) == SIMPLE_FUN_WIDETAG);
         gc_assert(header_widetag(fun_code_header(sf)->header) == CODE_HEADER_WIDETAG);
     }
@@ -337,7 +342,7 @@ static int verify_headered_object(lispobj* object, sword_t nwords,
     return 0;
 }
 
-static __attribute__((unused)) bool acceptable_filler_cons_p(lispobj* where)
+static SBCL_UNUSED bool acceptable_filler_cons_p(lispobj* where)
 {
     if (where[0] == 0 && where[1] == 0) return 1;
     // These "conses" can result from bignum multiplication-

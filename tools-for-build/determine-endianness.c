@@ -20,7 +20,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-int main (int __attribute__((unused)) argc, char __attribute__((unused)) *argv[]) {
+int main (int argc, char *argv[]) {
+    (void)argc;
+    (void)argv;
     int foo = 0x20212223;
     char *bar = (char *) &foo;
     switch(*bar) {

@@ -83,7 +83,7 @@ static struct cons* private_cons_impl()
         if (page == -1) lose("Ran out of pages for GC-private conses");
 #else
         page = get_alloc_start_page(PAGE_TYPE_UNBOXED);
-        page_index_t last_page __attribute__((unused)) =
+        page_index_t last_page SBCL_UNUSED =
             gc_find_freeish_pages(&page, GENCGC_PAGE_BYTES,
                                   SINGLE_OBJECT_FLAG | PAGE_TYPE_UNBOXED,
                                   GC_PRIVATE_CONS_GENERATION);

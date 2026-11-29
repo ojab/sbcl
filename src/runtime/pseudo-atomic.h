@@ -64,25 +64,25 @@
 #else
 
 static inline int
-get_pseudo_atomic_atomic(struct thread __attribute__((unused)) *thread)
+get_pseudo_atomic_atomic(struct thread SBCL_UNUSED *thread)
 {
     return SYMBOL(PSEUDO_ATOMIC_ATOMIC)->value != NIL;
 }
 
 static inline void
-clear_pseudo_atomic_atomic(struct thread __attribute__((unused)) *thread)
+clear_pseudo_atomic_atomic(struct thread SBCL_UNUSED *thread)
 {
     SYMBOL(PSEUDO_ATOMIC_ATOMIC)->value = NIL;
 }
 
 static inline int
-get_pseudo_atomic_interrupted(struct thread __attribute__((unused)) *thread)
+get_pseudo_atomic_interrupted(struct thread SBCL_UNUSED *thread)
 {
     return SYMBOL(PSEUDO_ATOMIC_INTERRUPTED)->value != 0;
 }
 
 static inline void
-set_pseudo_atomic_interrupted(struct thread __attribute__((unused)) *thread)
+set_pseudo_atomic_interrupted(struct thread SBCL_UNUSED *thread)
 {
     #ifndef DO_PENDING_INTERRUPT
     // RISCV defines do_pending_interrupt as a lisp asm routine the address of which
@@ -93,7 +93,7 @@ set_pseudo_atomic_interrupted(struct thread __attribute__((unused)) *thread)
 }
 
 static inline void
-clear_pseudo_atomic_interrupted(struct thread __attribute__((unused)) *thread)
+clear_pseudo_atomic_interrupted(struct thread SBCL_UNUSED *thread)
 {
     SYMBOL(PSEUDO_ATOMIC_INTERRUPTED)->value = 0;
 }
@@ -119,20 +119,20 @@ clear_pseudo_atomic_interrupted(struct thread __attribute__((unused)) *thread)
 #include "interr.h" // for lose()
 
 static inline int
-get_pseudo_atomic_atomic(struct thread __attribute__((unused)) *thread)
+get_pseudo_atomic_atomic(struct thread SBCL_UNUSED *thread)
 {
     // mask out the 'interrupted' bit before testing
     return (pa_bits & ~1) != 0;
 }
 
 static inline void
-clear_pseudo_atomic_atomic(struct thread __attribute__((unused)) *thread)
+clear_pseudo_atomic_atomic(struct thread SBCL_UNUSED *thread)
 {
-    __sync_fetch_and_and(&(pa_bits), 1); // leave the "interrupted" bit intact
+    SBCL_SYNC_FETCH_AND_AND(&(pa_bits), 1); // leave the "interrupted" bit intact
 }
 
 static inline int
-get_pseudo_atomic_interrupted(struct thread __attribute__((unused)) *thread)
+get_pseudo_atomic_interrupted(struct thread SBCL_UNUSED *thread)
 {
     return pa_bits & 1;
 }
@@ -142,7 +142,7 @@ set_pseudo_atomic_interrupted(struct thread *thread)
 {
     if (!get_pseudo_atomic_atomic(thread))
         lose("set_pseudo_atomic_interrupted not in pseudo atomic");
-    __sync_fetch_and_or(&(pa_bits), 1);
+    SBCL_SYNC_FETCH_AND_OR(&(pa_bits), 1);
 }
 
 static inline void
@@ -150,7 +150,7 @@ clear_pseudo_atomic_interrupted(struct thread *thread)
 {
     if (get_pseudo_atomic_atomic(thread))
         lose("clear_pseudo_atomic_interrupted in pseudo atomic");
-    __sync_fetch_and_and(&(pa_bits), ~(uword_t)1);
+    SBCL_SYNC_FETCH_AND_AND(&(pa_bits), ~(uword_t)1);
 }
 #undef pa_bits
 

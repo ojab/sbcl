@@ -175,7 +175,7 @@ uint32_t os_get_build_time_shared_libraries(uint32_t excl_maximum,
     /* dos header provided the offset from `base' to
      * IMAGE_FILE_HEADER where PE-i386 really starts */
 
-    void* check_duplicates[excl_maximum];
+    void **check_duplicates;
 
     if ((*(uint32_t*)base_magic_location)!=0x4550) {
         /* We don't need this DLL thingie _that_ much. If the world
@@ -183,6 +183,7 @@ uint32_t os_get_build_time_shared_libraries(uint32_t excl_maximum,
          * silently return `no libraries detected'. */
         return 0;
     } else {
+        check_duplicates = checked_malloc(excl_maximum * sizeof(*check_duplicates));
         /* We traverse PE-i386 structures of SBCL.EXE in memory (not
          * in the file). File and memory layout _surely_ differ in
          * some places and _may_ differ in some other places, but
@@ -260,6 +261,7 @@ uint32_t os_get_build_time_shared_libraries(uint32_t excl_maximum,
                 ++ nlibrary;
             }
         }
+        free(check_duplicates);
         return nlibrary;
     }
 }
@@ -425,8 +427,8 @@ BOOL (*ptr_CancelSynchronousIo)(HANDLE /*threadHandle*/);
 
 #define RESOLVE(hmodule,fn)                     \
     do {                                        \
-        ptr_##fn = (typeof(ptr_##fn)) (void *)  \
-            GetProcAddress(hmodule,#fn);        \
+        FARPROC address = GetProcAddress(hmodule,#fn); \
+        memcpy(&ptr_##fn, &address, sizeof address);   \
     } while (0)
 
 static void resolve_optional_imports()
@@ -986,7 +988,9 @@ signal_internal_error_or_lose(os_context_t *ctx,
         /* The exception system doesn't automatically clear pending
          * exceptions, so we lose as soon as we execute any FP
          * instruction unless we do this first. */
-        #if defined(LISP_FEATURE_X86) || defined(LISP_FEATURE_X86_64)
+        #if defined(_MSC_VER) && defined(LISP_FEATURE_X86_64)
+        sbcl_msvc_fnclex();
+        #elif defined(LISP_FEATURE_X86) || defined(LISP_FEATURE_X86_64)
         asm("fnclex");
 #endif
         /* We're making the somewhat arbitrary decision that having
@@ -1003,7 +1007,9 @@ signal_internal_error_or_lose(os_context_t *ctx,
             DX_ALLOC_SAP(exception_record_sap, exception_record);
             thread_sigmask(SIG_SETMASK, &oldmask, NULL);
 
-#if defined(LISP_FEATURE_X86_64)
+#if defined(_MSC_VER) && defined(LISP_FEATURE_X86_64)
+            sbcl_msvc_fninit();
+#elif defined(LISP_FEATURE_X86_64)
             asm("fninit");
 #endif
 
@@ -1087,7 +1093,7 @@ handle_exception_ex(EXCEPTION_RECORD *exception_record,
              fault_address,
              (void*)(intptr_t)code,
              voidreg(win32_context,cx),
-             win32_context->FloatSave.TagWord);
+             win32_context->WIN32_CONTEXT_FLOAT_SAVE.TagWord);
 #else // ARM64
     odxprint(seh,
              "SEH: rec %p, ctxptr %p, pc %p, fault %p, code %p\n\n",
@@ -1174,7 +1180,7 @@ EXCEPTION_DISPOSITION
 handle_exception(EXCEPTION_RECORD *exception_record,
                  struct lisp_exception_frame *exception_frame,
                  CONTEXT *win32_context,
-                 void __attribute__((__unused__)) *dispatcher_context)
+                 void SBCL_UNUSED *dispatcher_context)
 {
     return handle_exception_ex(exception_record, exception_frame, win32_context, FALSE);
 }
@@ -1256,7 +1262,7 @@ carry_frame_pointer(os_context_register_t default_value)
 
 void
 wos_install_interrupt_handlers
-(struct lisp_exception_frame __attribute__((__unused__)) *handler)
+(struct lisp_exception_frame SBCL_UNUSED *handler)
 {
 #ifdef LISP_FEATURE_X86
     handler->next_frame = get_seh_frame();
@@ -1335,7 +1341,7 @@ static bool io_begin_interruptible(HANDLE handle)
         return 1;
 
     struct thread* this_thread = get_sb_vm_thread();
-    if (!__sync_bool_compare_and_swap(&thread_extra_data(this_thread)->synchronous_io_handle_and_flag,
+    if (!SBCL_SYNC_BOOL_COMPARE_AND_SWAP(&thread_extra_data(this_thread)->synchronous_io_handle_and_flag,
                                       0, handle)) {
         ResetEvent(thread_private_events(this_thread,0));
         thread_extra_data(this_thread)->synchronous_io_handle_and_flag = 0;
@@ -1353,7 +1359,7 @@ io_end_interruptible(HANDLE handle)
     if (!ptr_CancelIoEx)
         return;
     EnterCriticalSection(&interrupt_io_lock);
-    __sync_bool_compare_and_swap(&thread_extra_data(get_sb_vm_thread())->synchronous_io_handle_and_flag,
+    SBCL_SYNC_BOOL_COMPARE_AND_SWAP(&thread_extra_data(get_sb_vm_thread())->synchronous_io_handle_and_flag,
                                  handle, 0);
     LeaveCriticalSection(&interrupt_io_lock);
 }
@@ -1430,7 +1436,7 @@ int console_handle_p(HANDLE handle)
  * entered.
  */
 
-static __stdcall unsigned int tty_read_line_server(LPVOID arg)
+static unsigned int __stdcall tty_read_line_server(LPVOID arg)
 {
     EnterCriticalSection(&ttyinput.lock);
     while (ttyinput.handle) {

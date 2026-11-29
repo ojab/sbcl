@@ -251,7 +251,7 @@ static inline sword_t calc_adjustment(struct heap_adjust* adj, lispobj x)
 
 // Given a post-relocation object 'x', compute the address at which
 // it was originally expected to have been placed as per the core file.
-__attribute__((unused)) static inline lispobj
+SBCL_UNUSED static inline lispobj
 inverse_adjust(struct heap_adjust* adj, lispobj x)
 {
     int j;
@@ -347,8 +347,8 @@ static void adjust_pointers(lispobj *where, sword_t n_words, struct heap_adjust*
 #include "var-io.h"
 #include "align.h"
 static void
-adjust_code_refs(struct heap_adjust __attribute__((unused)) *adj,
-                 struct code __attribute__((unused)) *code)
+adjust_code_refs(struct heap_adjust SBCL_UNUSED *adj,
+                 struct code SBCL_UNUSED *code)
 {
 #if defined LISP_FEATURE_PERMGEN || defined LISP_FEATURE_IMMOBILE_SPACE
     // Dynamic space always gets relocated before immobile space does,
@@ -377,13 +377,24 @@ adjust_code_refs(struct heap_adjust __attribute__((unused)) *adj,
 #endif
 }
 
-static inline void fix_fun_header_layout(lispobj __attribute__((unused)) *fun,
-                                         struct heap_adjust __attribute__((unused)) *adj)
+static inline void fix_fun_header_layout(lispobj SBCL_UNUSED *fun,
+                                         struct heap_adjust SBCL_UNUSED *adj)
 {
 #if defined(LISP_FEATURE_COMPACT_INSTANCE_HEADER) && defined(LISP_FEATURE_64_BIT)
     lispobj ptr = funinstance_layout(fun);
     lispobj adjusted = adjust_word(adj, ptr);
     if (adjusted != ptr) FIXUP(funinstance_layout(fun)=adjusted, fun);
+#endif
+}
+
+static void fix_simple_fun(struct simple_fun *fun, struct heap_adjust *adj)
+{
+    fix_fun_header_layout((lispobj *)fun, adj);
+#if FUN_SELF_FIXNUM_TAGGED
+    if (fun->self != (lispobj)fun->insts)
+        FIXUP(fun->self = (lispobj)fun->insts, &fun->self);
+#else
+    adjust_pointers(&fun->self, 1, adj);
 #endif
 }
 
@@ -468,15 +479,7 @@ static void fix_space(uword_t start, lispobj* end, struct heap_adjust* adj)
             for (i = 1; i < count; ++i) adjust_word_at(jump_table+i, adj);
 #endif
             // Fixup all embedded simple-funs
-            for_each_simple_fun(i, f, code, 1, {
-                fix_fun_header_layout((lispobj*)f, adj);
-#if FUN_SELF_FIXNUM_TAGGED
-                if (f->self != (lispobj)f->insts)
-                    FIXUP(f->self = (lispobj)f->insts, &f->self);
-#else
-                adjust_pointers(&f->self, 1, adj);
-#endif
-            });
+            for_each_simple_fun(i, f, code, 1, fix_simple_fun(f, adj));
             // Now that the packed integer comprising the list of fixup locations
             // has been fixed-up (if necessary), apply them to the code.
             gencgc_apply_code_fixups((struct code*)inverse_adjust(adj, (lispobj)code),
@@ -729,7 +732,7 @@ static os_vm_address_t coreparse_alloc_space(int space_id, int attr,
 }
 #endif
 
-static __attribute__((unused)) uword_t corespace_checksum(uword_t* base, int nwords)
+static SBCL_UNUSED uword_t corespace_checksum(uword_t* base, int nwords)
 {
     uword_t result  = 0;
     int i;
@@ -743,9 +746,9 @@ int linkage_table_count;
 
 static void
 process_directory(int count, struct ndir_entry *entry,
-                  __attribute__((unused)) sword_t linkage_table_data_page,
+                  SBCL_UNUSED sword_t linkage_table_data_page,
                   int fd, os_vm_offset_t file_offset,
-                  int __attribute__((unused)) merge_core_pages,
+                  int SBCL_UNUSED merge_core_pages,
                   struct coreparse_space *spaces,
                   struct heap_adjust *adj)
 {
@@ -938,7 +941,7 @@ process_directory(int count, struct ndir_entry *entry,
         } else {
             off_t old = lseek(fd, 0, SEEK_CUR);
             lseek(fd, filepos, SEEK_SET);
-            __attribute__((unused)) size_t nread
+            SBCL_UNUSED size_t nread
                 = read(fd, linkage_space, linkage_table_count*N_WORD_BYTES);
             gc_assert((int)nread == linkage_table_count*N_WORD_BYTES);
             lseek(fd, old, SEEK_SET);
@@ -1149,7 +1152,7 @@ extern void gcbarrier_patch_code(void*, int);
 // Architectures that lack a method for gcbarrier_patch_code get this dummy stub.
 #if !(defined LISP_FEATURE_ARM64 || defined LISP_FEATURE_MIPS || defined LISP_FEATURE_PPC64  \
       || defined LISP_FEATURE_X86 || defined LISP_FEATURE_X86_64)
-void gcbarrier_patch_code(void* __attribute__((unused)) where, int __attribute__((unused)) nbits)
+void gcbarrier_patch_code(void* SBCL_UNUSED where, int SBCL_UNUSED nbits)
 {
 }
 #endif
@@ -1205,9 +1208,9 @@ void darwin_jit_code_pages_kludge () {
 /* Read corefile ptes from 'fd' which has already been positioned
  * and store into the page table */
 void gc_load_corefile_ptes(core_entry_elt_t n_ptes,
-                           __attribute__((unused)) core_entry_elt_t total_bytes,
+                           SBCL_UNUSED core_entry_elt_t total_bytes,
                            os_vm_offset_t offset, int fd,
-                           __attribute__((unused)) struct coreparse_space *spaces,
+                           SBCL_UNUSED struct coreparse_space *spaces,
                            struct heap_adjust *adj,
                            bool patchp)
 {
@@ -1390,7 +1393,7 @@ init_coreparse_spaces(int n, struct coreparse_space* input)
 
 lispobj* tlsindex_to_symbol_map;
 int tls_map_starting_offset;
-static void __attribute__((unused)) construct_tls_map(int starting_tlsoffset)
+static void SBCL_UNUSED construct_tls_map(int starting_tlsoffset)
 {
     int map_nbytes = N_WORD_BYTES * (dynamic_values_bytes / bytes_per_tls_symbol);
     tlsindex_to_symbol_map = checked_malloc(map_nbytes);
@@ -1945,7 +1948,7 @@ static void sanity_check_loaded_core(lispobj initial_function)
     hopscotch_destroy(&reached);
 }
 #else
-static void sanity_check_loaded_core(lispobj __attribute__((unused)) initial_function) {}
+static void sanity_check_loaded_core(lispobj SBCL_UNUSED initial_function) {}
 #endif
 
 /* Prepare the array of corefile_ptes for save */

@@ -38,6 +38,9 @@
 #ifdef LISP_FEATURE_ANDROID
 typedef unsigned long long wst_ino_t;
 typedef long long wst_off_t;
+#elif defined(_MSC_VER)
+typedef unsigned int wst_ino_t;
+typedef __int64 wst_off_t;
 #else
 typedef ino_t wst_ino_t;
 typedef off_t wst_off_t;

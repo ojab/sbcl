@@ -17,6 +17,12 @@
 #include <windows.h>
 #include <ntstatus.h>
 
+#ifdef _MSC_VER
+#define WIN32_CONTEXT_FLOAT_SAVE FltSave
+#else
+#define WIN32_CONTEXT_FLOAT_SAVE FloatSave
+#endif
+
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>

@@ -15,7 +15,7 @@
 #include "genesis/hash-table.h"
 #include "graphvisit.h"
 
-static __attribute__((unused)) inline void* arena_mutex(struct arena* a) {
+static SBCL_UNUSED inline void* arena_mutex(struct arena* a) {
     return (void*)((char*)a + ALIGN_UP(sizeof (struct arena), 2*N_WORD_BYTES));
 }
 
@@ -124,8 +124,8 @@ void arena_release_memblks(lispobj arena_taggedptr)
     // Avoid a race with GC in scavenge_arenas(). We're messing up the chain
     // of blocks and can't have anything else looking at them.
     if (arena->hidden) { // 0 = non-hidable, nonzero = hideable and possibly hidden
-        __attribute__((unused)) lispobj old_hidden
-            = __sync_val_compare_and_swap(&arena->hidden, NIL, LISP_T);
+        SBCL_UNUSED lispobj old_hidden
+            = SBCL_SYNC_VAL_COMPARE_AND_SWAP(&arena->hidden, NIL, LISP_T);
         gc_assert(old_hidden == NIL);
     }
     ARENA_MUTEX_ACQUIRE(arena);
@@ -357,7 +357,8 @@ static void* memblk_claim_subrange(struct arena* a, struct arena_memblk* mem,
             return memblk_claim_subrange(a, (void*)a->uw_current_block, nbytes, page_type);
 #endif
         }
-        char* old = __sync_val_compare_and_swap(&mem->freeptr, where, new_freeptr);
+        char* old = (char*)SBCL_SYNC_VAL_COMPARE_AND_SWAP(&mem->freeptr, where,
+                                                          new_freeptr);
         if (old == where) break;
         where = old;
     }
@@ -409,7 +410,7 @@ lispobj* handle_arena_alloc(struct thread* th, struct alloc_region* region,
      */
     struct arena* in_use_arena = ARENA(th->arena);
     if (avail < min_keep && nbytes <= 65536) { // case 1
-        __sync_fetch_and_add(&in_use_arena->uw_bytes_wasted, avail);
+        SBCL_SYNC_FETCH_AND_ADD(&in_use_arena->uw_bytes_wasted, avail);
         long total_request = nbytes + 8192;
         char* object = claim_new_subrange(in_use_arena, total_request, page_type);
 #ifdef ARENA_USER_EXTENSION_PREDICATE
@@ -426,10 +427,10 @@ lispobj* handle_arena_alloc(struct thread* th, struct alloc_region* region,
 
 // When denying a request to grow the arena, it must be unlocked first
 // to unblock any othe threads trying to extend. They'll fail too of course.
-void acquire_lisp_arena_lock(__attribute__((unused)) struct arena* arena) {
+void acquire_lisp_arena_lock(SBCL_UNUSED struct arena* arena) {
     ARENA_MUTEX_ACQUIRE(arena);
 }
-void release_lisp_arena_lock(__attribute__((unused)) struct arena* arena) {
+void release_lisp_arena_lock(SBCL_UNUSED struct arena* arena) {
     ARENA_MUTEX_RELEASE(arena);
 }
 
@@ -559,7 +560,7 @@ static int valid_arena_obj_ptr_p(lispobj ptr)
     return is_header(*native_pointer(ptr));
 }
 
-static void __attribute__((unused))
+static void SBCL_UNUSED
 scan_thread_control_stack(lispobj* start, lispobj* end, lispobj lispthread)
 {
     lispobj* where = start;
@@ -832,7 +833,7 @@ void consider_potential_root(os_context_register_t word, void* void_arg)
 {
     struct visitor_arg* arg = void_arg;
     lispobj taggedptr = find_potential_root(word, arg->arena);
-    __attribute__((unused)) int r = 0;
+    SBCL_UNUSED int r = 0;
     if (taggedptr) r = hopscotch_put(arg->roots, taggedptr, 1);
 }
 
@@ -1096,18 +1097,18 @@ void compute_lisp_arena_liveness(struct arena* arena,
     dispose_markbits();
 }
 #else
-int in_arena_p(__attribute__((unused)) lispobj obj,
-               __attribute__((unused)) struct arena* arena)
+int in_arena_p(SBCL_UNUSED lispobj obj,
+               SBCL_UNUSED struct arena* arena)
 {
   return 0;
 }
-int markedp_in_arena(__attribute__((unused)) lispobj obj,
-                     __attribute__((unused)) struct arena* arena)
+int markedp_in_arena(SBCL_UNUSED lispobj obj,
+                     SBCL_UNUSED struct arena* arena)
 {
   return -1;
 }
-int arena_set_mark_bit(__attribute__((unused)) lispobj obj,
-                       __attribute__((unused)) struct arena* arena)
+int arena_set_mark_bit(SBCL_UNUSED lispobj obj,
+                       SBCL_UNUSED struct arena* arena)
 {
   return -1;
 }

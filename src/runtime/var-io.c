@@ -116,7 +116,7 @@ void skip_data_stream(struct varint_unpacker* unpacker)
     while (varint_unpack(unpacker, &val) && val != 0) { }
 }
 #ifdef LISP_FEATURE_SB_CORE_COMPRESSION
-static int __attribute__((unused)) mem_is_zeroed(char* from, char* to) {
+static int SBCL_UNUSED mem_is_zeroed(char* from, char* to) {
     for ( ; from < to ; ++from) if (*from) return 0;
     return 1;
 }
@@ -200,7 +200,7 @@ int decompress_vector(lispobj l_input, int input_offset,
          * backtrace in this thread _might_ work.  Granted such use will probably crash/deadlock anyway,
          * but let's at least ensure that separate invocations don't stomp on the same context. */
         if (my_dcontext &&
-            __sync_bool_compare_and_swap(&extra_data->zstd_dcontext, my_dcontext, 0)) {
+            SBCL_SYNC_BOOL_COMPARE_AND_SWAP(&extra_data->zstd_dcontext, my_dcontext, 0)) {
             dctx = my_dcontext;
             context_borrowed = 1;
         }

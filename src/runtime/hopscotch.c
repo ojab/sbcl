@@ -22,9 +22,13 @@
 #include <stdint.h>
 #include <stdio.h>
 #ifdef LISP_FEATURE_WIN32
-// Provide ffs using __builtin_ffs for Windows
 static inline int ffs(int i) {
+#ifdef _MSC_VER
+    unsigned long index;
+    return _BitScanForward(&index, i) ? (int)index + 1 : 0;
+#else
     return __builtin_ffs(i);
+#endif
 }
 #else
 /* https://www.freebsd.org/cgi/man.cgi?query=fls&sektion=3&manpath=FreeBSD+7.1-RELEASE
@@ -519,8 +523,8 @@ tableptr hopscotch_resize_up(tableptr ht)
     return ht;
 }
 
-void hopscotch_log_stats(tableptr __attribute__((unused)) ht,
-                         char __attribute__((unused)) *tablename)
+void hopscotch_log_stats(tableptr SBCL_UNUSED ht,
+                         char SBCL_UNUSED *tablename)
 {
 #ifdef HOPSCOTCH_INSTRUMENT
     static FILE *hh_logfile;
@@ -654,7 +658,7 @@ int hopscotch_containsp(tableptr ht, uword_t key)
     // index needn't be 'long' but the code generated is better with it.
     unsigned long index = hash(ht, key) & ht->mask;
     unsigned bits = get_hop_mask(ht, index);
-    int __attribute__((unused)) probes = 0;
+    int SBCL_UNUSED probes = 0;
 
     if (ht->compare) { // Custom comparator
         for ( ; bits ; bits >>= 1, ++index )
@@ -702,7 +706,7 @@ sword_t hopscotch_get(tableptr ht, uword_t key, sword_t notfound)
     gc_dcheck(key);
     int index = hash(ht, key) & ht->mask;
     unsigned bits = get_hop_mask(ht, index);
-    int __attribute__((unused)) probes = 0;
+    int SBCL_UNUSED probes = 0;
     // This is not as blazingly fast as the hand-unrolled loop
     // in containsp(), but the GC does not need it, so ...
     if (ht->compare) // Custom comparator
@@ -733,7 +737,7 @@ void* hopscotch_get_ref(tableptr ht, uword_t key)
     gc_dcheck(key);
     int index = hash(ht, key) & ht->mask;
     unsigned bits = get_hop_mask(ht, index);
-    int __attribute__((unused)) probes = 0;
+    int SBCL_UNUSED probes = 0;
     if (ht->compare) // Custom comparator
         for ( ; bits ; bits >>= 1, ++index ) {
             if ((bits & 1) && ht->compare(ht->keys[index], key))
@@ -771,7 +775,7 @@ int hopscotch_put(tableptr ht, uword_t key, sword_t val)
     gc_dcheck(key);
     int index = hash(ht, key) & ht->mask;
     unsigned bits = get_hop_mask(ht, index);
-    int __attribute__((unused)) probes = 0;
+    int SBCL_UNUSED probes = 0;
     // This is not as blazingly fast as the hand-unrolled loop
     // in containsp(), but the GC does not need it, so ...
     if (ht->compare) // Custom comparator

@@ -138,7 +138,7 @@ static void TRACE_NAME(lispobj* where)
 #endif
     case CODE_HEADER_WIDETAG: {
         scan_to = code_header_words((struct code*)where);
-        __attribute__((unused)) struct code* code = (struct code*)where;
+        SBCL_UNUSED struct code* code = (struct code*)where;
 #ifdef LISP_FEATURE_LINKAGE_SPACE
         const unsigned int smallvec_elts =
             (GENCGC_PAGE_BYTES - offsetof(struct vector,data)) / N_WORD_BYTES;

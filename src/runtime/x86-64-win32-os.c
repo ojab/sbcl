@@ -45,7 +45,11 @@ int arch_os_thread_init(struct thread *thread)
     void *cur_stack_end;
     MEMORY_BASIC_INFORMATION stack_memory;
 
+#ifdef _MSC_VER
+    cur_stack_end = (void *)__readgsqword(8);
+#else
     asm volatile ("mov %%gs:8,%0": "=r" (cur_stack_end));
+#endif
 
     /* Can't pull stack start from fs:4 or fs:8 or whatever,
      * because that's only what currently has memory behind
@@ -147,20 +151,24 @@ os_context_fp_addr(os_context_t *context)
 unsigned long
 os_context_fp_control(os_context_t *context)
 {
-    return ((((context->win32_context->FloatSave.ControlWord) & 0xffff) ^ 0x3f) |
-            (((context->win32_context->FloatSave.StatusWord) & 0xffff) << 16));
+    return ((((context->win32_context->WIN32_CONTEXT_FLOAT_SAVE.ControlWord) & 0xffff) ^ 0x3f) |
+            (((context->win32_context->WIN32_CONTEXT_FLOAT_SAVE.StatusWord) & 0xffff) << 16));
 }
 
 void
 os_restore_fp_control(os_context_t *context)
 {
-    asm ("fldcw %0" : : "m" (context->win32_context->FloatSave.ControlWord));
+#ifdef _MSC_VER
+    sbcl_msvc_fldcw(&context->win32_context->WIN32_CONTEXT_FLOAT_SAVE.ControlWord);
+#else
+    asm ("fldcw %0" : : "m" (context->win32_context->WIN32_CONTEXT_FLOAT_SAVE.ControlWord));
+#endif
 }
 
 os_context_register_t *
 os_context_float_register_addr(os_context_t *context, int offset)
 {
-    return (os_context_register_t*)&context->win32_context->FloatSave.XmmRegisters[offset];
+    return (os_context_register_t*)&context->win32_context->WIN32_CONTEXT_FLOAT_SAVE.XmmRegisters[offset];
 }
 
 void

@@ -216,7 +216,7 @@ static void show_pinnedobj_count()
 
 /* Work through the pages and add up the number of bytes used for the
  * given generation. */
-static __attribute__((unused)) os_vm_size_t
+static SBCL_UNUSED os_vm_size_t
 count_generation_bytes_allocated (generation_index_t gen)
 {
     page_index_t i;
@@ -232,7 +232,7 @@ count_generation_bytes_allocated (generation_index_t gen)
 /* The generation currently being allocated to. */
 static generation_index_t gc_alloc_generation;
 
-__attribute__((unused)) static const char * const page_type_description[8] =
+SBCL_UNUSED static const char * const page_type_description[8] =
   {0, "unboxed", "boxed", "mixed", "sm_mix", "cons", "?", "code"};
 
 /*
@@ -524,7 +524,7 @@ gc_alloc_new_region(sword_t nbytes, int page_type, struct alloc_region *alloc_re
             addr_diff(page_address(i), alloc_region->start_addr));
     }
     if (unlock) {
-        int __attribute__((unused)) ret = mutex_release(&free_pages_lock);
+        int SBCL_UNUSED ret = mutex_release(&free_pages_lock);
         gc_assert(ret);
     }
 
@@ -734,7 +734,7 @@ void *gc_alloc_large(sword_t nbytes, int page_type)
 
     int locked = !gc_active_p;
     if (locked) {
-        int __attribute__((unused)) ret = mutex_acquire(&free_pages_lock);
+        int SBCL_UNUSED ret = mutex_acquire(&free_pages_lock);
         gc_assert(ret);
     }
 
@@ -794,7 +794,7 @@ void *gc_alloc_large(sword_t nbytes, int page_type)
     generations[gc_alloc_generation].bytes_allocated += nbytes;
 
     if (locked) {
-        int __attribute__((unused)) ret = mutex_release(&free_pages_lock);
+        int SBCL_UNUSED ret = mutex_release(&free_pages_lock);
         gc_assert(ret);
     }
     INSTRUMENTING(prepare_pages(0, first_page, last_page, page_type, gc_alloc_generation),
@@ -985,8 +985,8 @@ void *collector_alloc_fallback(struct alloc_region* region, sword_t nbytes, int 
             return new_obj;
         }
     }
-    __attribute__((unused)) page_index_t fpi = find_page_index(region->start_addr);
-    __attribute__((unused)) page_index_t lpi = find_page_index((char*)region->end_addr-1);
+    SBCL_UNUSED page_index_t fpi = find_page_index(region->start_addr);
+    SBCL_UNUSED page_index_t lpi = find_page_index((char*)region->end_addr-1);
     gc_assert(fpi == lpi);
     gc_assert(page_table[fpi].type & OPEN_REGION_PAGE_FLAG);
     // Region is open, but card at free_pointer lacks sufficient space.
@@ -1316,9 +1316,9 @@ static inline int immune_set_memberp(page_index_t page)
    (w>=SIMPLE_VECTOR_WIDETAG && w < COMPLEX_BASE_STRING_WIDETAG))
 #endif
 
-static inline __attribute__((unused))
-int lowtag_ok_for_page_type(__attribute__((unused)) lispobj ptr,
-                                          __attribute__((unused)) int page_type) {
+static inline SBCL_UNUSED
+int lowtag_ok_for_page_type(SBCL_UNUSED lispobj ptr,
+                                          SBCL_UNUSED int page_type) {
     // If the young generation goes to mixed-region, this filter is not valid
 #ifdef LISP_FEATURE_USE_CONS_REGION
     // This doesn't currently decide on acceptability for code/non-code
@@ -1737,8 +1737,8 @@ scavenge_pinned_ranges()
  * but partially visited already? This what in malloc/free terms would be
  * a "double free", and there is no obvious solution to that.
  */
-void visit_freed_objects(char __attribute__((unused)) *start,
-                         sword_t __attribute__((unused)) nbytes)
+void visit_freed_objects(char SBCL_UNUSED *start,
+                         sword_t SBCL_UNUSED nbytes)
 {
 #ifdef TRAVERSE_FREED_OBJECTS
     /* At this point we could attempt to recycle unused TLS indices
@@ -1818,7 +1818,7 @@ void deposit_filler(char* from, char* to) {
     case PAGE_TYPE_SMALL_MIXED:
         last_card = addr_to_card_index(to-1);
         while (addr_to_card_index(from) != last_card) {
-            from = PTR_ALIGN_DOWN(from, GENCGC_CARD_BYTES) + GENCGC_CARD_BYTES;
+            from = (char*)PTR_ALIGN_DOWN(from, GENCGC_CARD_BYTES) + GENCGC_CARD_BYTES;
             nwords = (to - from) >> WORD_SHIFT;
             *(lispobj*)from = make_filler_header(nwords);
         }
@@ -2164,7 +2164,7 @@ static void pin_exact_root(lispobj obj)
 static bool ptr_ok_to_writeprotect(lispobj ptr, generation_index_t gen)
 {
     page_index_t index;
-    lispobj __attribute__((unused)) header;
+    lispobj SBCL_UNUSED header;
 
     /* Check that it's in the dynamic space */
     if ((index = find_page_index((void*)ptr)) != -1) {
@@ -2461,7 +2461,7 @@ int root_boxed_words_scanned, root_vector_words_scanned, root_mixed_words_scanne
 #define WORDS_PER_CARD (GENCGC_CARD_BYTES/N_WORD_BYTES)
 static page_index_t scan_boxed_root_cards_spanning(page_index_t page, generation_index_t gen)
 {
-    __attribute__((unused)) int prev_marked = 0;
+    SBCL_UNUSED int prev_marked = 0;
     do {
         lispobj* start = (void*)page_address(page);
         lispobj* limit = start + page_words_used(page);
@@ -3073,7 +3073,7 @@ move_pinned_pages_to_newspace()
 }
 
 #if !(defined LISP_FEATURE_X86 || defined LISP_FEATURE_X86_64)
-static void __attribute__((unused)) maybe_pin_code(lispobj addr) {
+static void SBCL_UNUSED maybe_pin_code(lispobj addr) {
     page_index_t page = find_page_index((char*)addr);
 
     if (page < 0) {
@@ -3199,9 +3199,9 @@ static void pin_call_chain_and_boxed_registers(struct thread* th) {
 static void visit_thread_stack_ranges(struct thread*, void*);
 static void NO_SANITIZE_ADDRESS NO_SANITIZE_MEMORY
 conservative_stack_scan(struct thread* th,
-                        __attribute__((unused)) generation_index_t gen,
+                        SBCL_UNUSED generation_index_t gen,
                         // #+sb-safepoint uses os_get_csp() and not this arg
-                        __attribute__((unused)) lispobj* cur_thread_approx_stackptr)
+                        SBCL_UNUSED lispobj* cur_thread_approx_stackptr)
 {
     /* there are potentially two stacks for each thread: the main
      * stack, which may contain Lisp pointers, and the alternate stack.
@@ -3216,7 +3216,7 @@ conservative_stack_scan(struct thread* th,
      * sigcontext, though there could, in theory be if it performs
      * GC while handling an interruption */
 
-    __attribute__((unused)) void (*context_method)(os_context_register_t,void*) =
+    SBCL_UNUSED void (*context_method)(os_context_register_t,void*) =
 #ifdef LISP_FEATURE_SOFT_CARD_MARKS
         gen == 0 ? sticky_preserve_pointer : preserve_pointer;
 #else
@@ -3295,7 +3295,7 @@ conservative_stack_scan(struct thread* th,
 }
 #endif
 
-static void scan_explicit_pins(__attribute__((unused)) struct thread* th)
+static void scan_explicit_pins(SBCL_UNUSED struct thread* th)
 {
     lispobj pin_list = read_TLS(PINNED_OBJECTS, th);
     for ( ; pin_list != NIL ; pin_list = CONS(pin_list)->cdr ) {
@@ -3322,7 +3322,7 @@ static void scan_explicit_pins(__attribute__((unused)) struct thread* th)
 /* Given the slightly asymmetric formulation of page_ends_contiguous_block_p()
  * you might think that it could cause the next page's assertion about start_block_p()
  * to fail, but it does not seem to. That's really weird! */
-__attribute__((unused)) static void check_contiguity()
+SBCL_UNUSED static void check_contiguity()
 {
       page_index_t first = 0;
       while (first < next_free_page) {
@@ -3335,7 +3335,7 @@ __attribute__((unused)) static void check_contiguity()
 }
 
 
-static void maybe_pin_csp_guard_page (__attribute__((unused)) struct thread* th) {
+static void maybe_pin_csp_guard_page (SBCL_UNUSED struct thread* th) {
     /* Normally the pages are unprotected in sig_stop_for_gc_handler,
      * except if things weren't stopped. */
 #if defined LISP_FEATURE_NONSTOP_FOREIGN_CALL || defined LISP_FEATURE_SB_SAFEPOINT
@@ -4240,12 +4240,12 @@ lisp_alloc(int flags, struct alloc_region *region, sword_t nbytes,
       || defined LISP_FEATURE_SPARC || defined LISP_FEATURE_WIN32)
     extern void allocator_record_backtrace(void*, struct thread*);
     if (page_type != PAGE_TYPE_CODE && gencgc_alloc_profiler && thread->sprof_enable)
-        allocator_record_backtrace(__builtin_frame_address(0), thread);
+        allocator_record_backtrace(SBCL_FRAME_ADDRESS(), thread);
 #endif
 
     if (flags & 1) return gc_alloc_large(nbytes, page_type);
 
-    int __attribute__((unused)) ret = mutex_acquire(&free_pages_lock);
+    int SBCL_UNUSED ret = mutex_acquire(&free_pages_lock);
     gc_assert(ret);
     ensure_region_closed(region, page_type);
     // hold the lock after alloc_new_region if a cons page
@@ -4316,7 +4316,7 @@ bool ignore_memoryfaults_on_unprotected_pages = 0;
 extern bool continue_after_memoryfault_on_unprotected_pages;
 bool continue_after_memoryfault_on_unprotected_pages = 0;
 
-int gencgc_handle_wp_violation(__attribute__((unused)) void* context, void* fault_addr)
+int gencgc_handle_wp_violation(SBCL_UNUSED void* context, void* fault_addr)
 {
     page_index_t page_index = find_page_index(fault_addr);
 
@@ -4386,7 +4386,7 @@ int gencgc_handle_wp_violation(__attribute__((unused)) void* context, void* faul
  * are about to let Lisp deal with it. It's basically just a
  * convenient place to set a gdb breakpoint. */
 void
-unhandled_sigmemoryfault(void __attribute__((unused)) *addr)
+unhandled_sigmemoryfault(void SBCL_UNUSED *addr)
 {}
 
 void zero_all_free_ranges() /* called only by gc_and_save() */
@@ -4578,7 +4578,7 @@ done:
 void really_note_transporting(lispobj old,void*new,sword_t nwords)
 {
     page_index_t p = find_page_index((void*)old);
-    __attribute__((unused)) uword_t page_usage_limit = (uword_t)((lispobj*)page_address(p) + page_words_used(p));
+    SBCL_UNUSED uword_t page_usage_limit = (uword_t)((lispobj*)page_address(p) + page_words_used(p));
     gc_assert(old < (uword_t)page_usage_limit); // this helps find bogus pointers
     if (GC_LOGGING)
         fprintf(gc_activitylog(),
@@ -4812,7 +4812,7 @@ static uword_t verify_range(lispobj* start, lispobj* end, void* arg)
     return 0;
 }
 
-static int count_immobile_objects(__attribute__((unused)) int gen, int res[3])
+static int count_immobile_objects(SBCL_UNUSED int gen, int res[3])
 {
 #ifdef LISP_FEATURE_IMMOBILE_SPACE
     lispobj* where = (lispobj*)FIXEDOBJ_SPACE_START;

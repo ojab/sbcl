@@ -36,7 +36,7 @@ static inline void set_forwarding_pointer(lispobj *addr, lispobj newspace_copy) 
 #endif
 }
 static inline void set_forwarding_pointer_resized(lispobj *addr, lispobj newspace_copy,
-                                                  __attribute__((unused)) int old_nwords)
+                                                  SBCL_UNUSED int old_nwords)
 {
 #if defined LISP_FEATURE_64_BIT && defined LISP_FEATURE_LITTLE_ENDIAN
     addr[0] = FORWARDING_HEADER | (old_nwords<<N_WIDETAG_BITS);

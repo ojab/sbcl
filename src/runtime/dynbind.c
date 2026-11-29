@@ -35,7 +35,7 @@ void bind_variable(lispobj symbol, lispobj value, void *th)
 #endif
 {
     struct binding *binding;
-    __attribute__((unused)) struct thread *thread = (struct thread *)th;
+    SBCL_UNUSED struct thread *thread = (struct thread *)th;
     binding = (struct binding *)get_binding_stack_pointer(thread);
     set_binding_stack_pointer(thread,binding+1);
     binding->symbol = symbol;
@@ -47,7 +47,7 @@ void bind_variable(lispobj symbol, lispobj value, void *th)
 void
 unbind(void *th)
 {
-     __attribute__((unused)) struct thread *thread = (struct thread *)th;
+     SBCL_UNUSED struct thread *thread = (struct thread *)th;
     struct binding *binding;
 
     binding = ((struct binding *)get_binding_stack_pointer(thread)) - 1;
@@ -64,7 +64,7 @@ unbind(void *th)
 void
 unbind_to_here(lispobj *bsp,void *th)
 {
-     __attribute__((unused)) struct thread *thread = (struct thread *)th;
+     SBCL_UNUSED struct thread *thread = (struct thread *)th;
     struct binding *target = (struct binding *)bsp;
     struct binding *binding = (struct binding *)get_binding_stack_pointer(thread);
     lispobj symbol;

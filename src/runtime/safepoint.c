@@ -127,7 +127,7 @@ unmap_gc_page()
 static struct gc_state {
 #ifdef LISP_FEATURE_WIN32
     /* Per-process lock for gc_state */
-    CRITICAL_SECTION lock;;
+    CRITICAL_SECTION lock;
     /* Conditions: one per phase */
     CONDITION_VARIABLE phase_cond[GC_NPHASES];
 #else
@@ -175,7 +175,7 @@ void
 gc_state_lock()
 {
     odxprint(safepoints,"GC state to be locked");
-    int __attribute__((unused)) result = mutex_acquire(&gc_state.lock);
+    int SBCL_UNUSED result = mutex_acquire(&gc_state.lock);
     gc_assert(result);
     if (gc_state.master) {
         fprintf(stderr,"GC state lock glitch [%p] in thread %p phase %d (%s)\n",
@@ -196,7 +196,7 @@ gc_state_unlock()
              gc_state.phase, gc_phase_names[gc_state.phase]);
     gc_assert(get_sb_vm_thread()==gc_state.master);
     gc_state.master = NULL;
-    int __attribute__((unused)) result = mutex_release(&gc_state.lock);
+    int SBCL_UNUSED result = mutex_release(&gc_state.lock);
     gc_assert(result);
     odxprint(safepoints,"%s","GC state unlocked");
 }
@@ -514,7 +514,7 @@ check_pending_thruptions(os_context_t *ctx)
      * in the self-kill case; instead we do it here while also clearing the
      * "signal". */
     if (thread_extra_data(p)->pending_signal_set)
-        if (__sync_fetch_and_and(&thread_extra_data(p)->pending_signal_set,0))
+        if (SBCL_SYNC_FETCH_AND_AND(&thread_extra_data(p)->pending_signal_set,0))
             write_TLS(THRUPTION_PENDING, LISP_T, p);
 #endif
 
@@ -578,7 +578,7 @@ static bool can_invoke_post_gc(struct thread* th)
 }
 
 // returns 0 if skipped, 1 otherwise
-int check_pending_gc(__attribute__((unused)) os_context_t *context)
+int check_pending_gc(SBCL_UNUSED os_context_t *context)
 {
     odxprint(misc, "check_pending_gc");
     struct thread * self = get_sb_vm_thread();
@@ -957,7 +957,7 @@ void wake_thread(struct thread_instance* lispthread)
 {
 #ifdef LISP_FEATURE_WIN32
 #define sb_pthr_kill(t,sig) \
- __sync_fetch_and_or(&thread_extra_data(t)->pending_signal_set, 1<<sig)
+ SBCL_SYNC_FETCH_AND_OR(&thread_extra_data(t)->pending_signal_set, 1<<sig)
     /* META: why is this comment about safepoint builds mentioning
      * gc_stop_the_world() ? Never the twain shall meet. */
 
@@ -1004,8 +1004,8 @@ void* os_get_csp(struct thread* th)
 
 /* This is basically what 'low_level_maybe_now_maybe_later' was (which doesn't exist),
  * but with a different name, and different way of deciding to defer the signal */
-void thruption_handler(__attribute__((unused)) int signal,
-                       __attribute__((unused)) siginfo_t *info,
+void thruption_handler(SBCL_UNUSED int signal,
+                       SBCL_UNUSED siginfo_t *info,
                        os_context_t *ctx)
 {
     struct thread *self = get_sb_vm_thread();

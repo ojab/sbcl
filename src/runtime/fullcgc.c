@@ -55,7 +55,7 @@ static inline sword_t dword_index(uword_t ptr, uword_t base) {
     return (ptr - base) >> (1+WORD_SHIFT);
 }
 
-static __attribute__((unused)) sword_t fixedobj_index_bit_bias, text_index_bit_bias;
+static SBCL_UNUSED sword_t fixedobj_index_bit_bias, text_index_bit_bias;
 static uword_t *fullcgcmarks;
 static size_t markbits_size;
 static inline sword_t ptr_to_bit_index(lispobj pointer) {
@@ -310,7 +310,7 @@ void execute_full_mark_phase()
 #endif
 }
 
-__attribute__((unused)) static void local_smash_weak_pointers()
+SBCL_UNUSED static void local_smash_weak_pointers()
 {
     struct weak_pointer *wp, *next_wp;
     for (wp = weak_pointer_chain; wp != WEAK_POINTER_CHAIN_END; wp = next_wp) {
@@ -404,9 +404,9 @@ static void clobber_headered_object(lispobj* addr, sword_t nwords)
     }
 }
 
-__attribute__((unused))
+SBCL_UNUSED
 static uword_t sweep(lispobj* where, lispobj* end,
-                     __attribute__((unused)) void* arg)
+                     SBCL_UNUSED void* arg)
 {
     sword_t nwords;
     uword_t space_base = DYNAMIC_SPACE_START;
@@ -437,7 +437,7 @@ static uword_t sweep(lispobj* where, lispobj* end,
 
 #ifndef LISP_FEATURE_MARK_REGION_GC
 static uword_t sweep_possibly_large(lispobj* where, lispobj* end,
-                                    __attribute__((unused)) void* arg)
+                                    SBCL_UNUSED void* arg)
 {
     extern void free_large_object(lispobj*, lispobj*);
     if (page_single_obj_p(find_page_index(where))) {

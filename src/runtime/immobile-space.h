@@ -123,11 +123,11 @@ static inline int immobile_obj_gen_bits(lispobj* obj) // native pointer
 
 #else
 
-static inline bool immobile_space_p(lispobj __attribute__((unused)) obj) { return 0; }
+static inline bool immobile_space_p(lispobj SBCL_UNUSED obj) { return 0; }
 #define immobile_obj_gen_bits(dummy) 0
 #define prepare_immobile_space_for_final_gc()
 #define prepare_immobile_space_for_save(dummy)
-static inline int immobile_space_preserve_pointer(__attribute__((unused)) void* p) { return  0; }
+static inline int immobile_space_preserve_pointer(SBCL_UNUSED void* p) { return  0; }
 #define scavenge_immobile_roots(dummy1,dummy2)
 #define drain_immobile_space_worklist(dummy)
 #define sweep_immobile_space(dummy)

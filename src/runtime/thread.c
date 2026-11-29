@@ -190,8 +190,8 @@ int show_gc_stats, n_gcs_done; // these may or may not get updated, it doesn't m
 #define COLLECT_GC_STATS
 #endif
 #ifdef COLLECT_GC_STATS
-__attribute__((unused)) static struct timespec gc_start_time;
-__attribute__((unused)) static long stw_elapsed,
+SBCL_UNUSED static struct timespec gc_start_time;
+SBCL_UNUSED static long stw_elapsed,
     stw_min_duration = LONG_MAX, stw_max_duration, stw_sum_duration,
     gc_min_duration = LONG_MAX, gc_max_duration, gc_sum_duration;
 static void summarize_gc_stats(void) {
@@ -229,7 +229,7 @@ void asan_lisp_thread_cleanup() {
     for_each_thread(th) {
         struct extra_thread_data *extra_data = thread_extra_data(th);
         void* dctx = extra_data->zstd_dcontext;
-        if (dctx && __sync_bool_compare_and_swap(&extra_data->zstd_dcontext, dctx, 0))
+        if (dctx && SBCL_SYNC_BOOL_COMPARE_AND_SWAP(&extra_data->zstd_dcontext, dctx, 0))
             ZSTD_freeDCtx(dctx);
     }
 #endif
@@ -399,7 +399,7 @@ void create_main_lisp_thread(lispobj function) {
 #ifdef RUN_MAIN_THREAD_ON_OS_STACK
     // cons_lisp_thread copies the stack range to the SB-THREAD:THREAD so we need
     // the values to be valid now.
-    determine_native_stack_range(th, __builtin_frame_address(0));
+    determine_native_stack_range(th, SBCL_FRAME_ADDRESS());
 #endif
     th->lisp_thread = cons_lisp_thread(th);
     SET_LISPTHREAD_TID(LISPTHREAD(th));
@@ -439,7 +439,7 @@ void sb_posix_after_fork() { // for use by sb-posix:fork
 /* Note: scribble must be stack-allocated */
 static void
 init_new_thread(struct thread *th,
-                init_thread_data __attribute__((unused)) *scribble)
+                init_thread_data SBCL_UNUSED *scribble)
 {
 
     ASSIGN_CURRENT_THREAD(th);
@@ -455,7 +455,7 @@ init_new_thread(struct thread *th,
 #if defined(LISP_FEATURE_SB_SAFEPOINT) || defined(LISP_FEATURE_NONSTOP_FOREIGN_CALL)
     csp_around_foreign_call(th) = (lispobj)scribble;
 #endif
-    __attribute__((unused)) int lock_ret = mutex_acquire(&all_threads_lock);
+    SBCL_UNUSED int lock_ret = mutex_acquire(&all_threads_lock);
     gc_assert(lock_ret);
     link_thread(th);
     ignore_value(mutex_release(&all_threads_lock));
@@ -473,7 +473,7 @@ init_new_thread(struct thread *th,
 
 static void
 unregister_thread(struct thread *th,
-                  init_thread_data __attribute__((unused)) *scribble)
+                  init_thread_data SBCL_UNUSED *scribble)
 {
     block_blockable_signals(0);
 #ifdef LISP_FEATURE_PERMGEN
@@ -482,7 +482,7 @@ unregister_thread(struct thread *th,
         lispobj tail = remset_transfer_list;
         while (1) {
             VECTOR(my_remset)->data[1] = tail;
-            lispobj actual_old = __sync_val_compare_and_swap(
+            lispobj actual_old = SBCL_SYNC_VAL_COMPARE_AND_SWAP(
                 &remset_transfer_list, tail, my_remset);
             if (actual_old == tail) break;
             tail = actual_old;
@@ -510,7 +510,7 @@ unregister_thread(struct thread *th,
      * thread, but since we are either exiting lisp code as a lisp
      * thread that is dying, or exiting lisp code to return to
      * former status as a C thread, it won't wait long. */
-    __attribute__((unused)) int lock_ret = mutex_acquire(&all_threads_lock);
+    SBCL_UNUSED int lock_ret = mutex_acquire(&all_threads_lock);
     gc_assert(lock_ret);
     unlink_thread(th);
     lock_ret = mutex_release(&all_threads_lock);
@@ -518,7 +518,7 @@ unregister_thread(struct thread *th,
 
     arch_os_thread_cleanup(th);
 
-    __attribute__((unused)) struct extra_thread_data *semaphores = thread_extra_data(th);
+    SBCL_UNUSED struct extra_thread_data *semaphores = thread_extra_data(th);
 #ifdef LISP_FEATURE_UNIX
     os_sem_destroy(&semaphores->sprof_sem);
 #endif
@@ -560,7 +560,7 @@ unregister_thread(struct thread *th,
  * bookkeeping needs to be done
  */
 #ifdef LISP_FEATURE_WIN32
-__stdcall unsigned int new_thread_trampoline(LPVOID arg)
+unsigned int __stdcall new_thread_trampoline(LPVOID arg)
 #else
 void* new_thread_trampoline(void* arg)
 #endif
@@ -639,7 +639,7 @@ void* new_thread_trampoline(void* arg)
 // This receives a VECTOR-SAP
 void sb_set_os_thread_name(char* name)
 {
-    __attribute__((unused)) struct vector* v = (void*)(name - offsetof(struct vector,data));
+    SBCL_UNUSED struct vector* v = (void*)(name - offsetof(struct vector,data));
     /* Potentially set the externally-visible name of this thread,
      * and for a whole pile of crazy, look at get_max_thread_name_length_impl() in
      * https://github.com/llvm-mirror/llvm/blob/394ea6522c69c2668bf328fc923e1a11cd785265/lib/Support/Unix/Threading.inc
@@ -679,7 +679,7 @@ static struct thread* recyclebin_threads;
 static struct thread* get_recyclebin_item()
 {
     struct thread* result = 0;
-    __attribute__((unused)) int rc = mutex_acquire(&recyclebin_lock);
+    SBCL_UNUSED int rc = mutex_acquire(&recyclebin_lock);
     gc_assert(rc);
     if (recyclebin_threads) {
         result = recyclebin_threads;
@@ -694,7 +694,7 @@ static struct thread* get_recyclebin_item()
 }
 static void put_recyclebin_item(struct thread* th)
 {
-    __attribute__((unused)) int rc = mutex_acquire(&recyclebin_lock);
+    SBCL_UNUSED int rc = mutex_acquire(&recyclebin_lock);
     gc_assert(rc);
     th->next = recyclebin_threads;
     recyclebin_threads = th;
@@ -830,7 +830,7 @@ static void detach_os_thread(init_thread_data *scribble)
         sigpending(&pending);
         if (sigismember(&pending, SIG_STOP_FOR_GC)) lose("clear stop-for-GC did not work");
 #else
-        __attribute__((unused)) int sig, rc;
+        SBCL_UNUSED int sig, rc;
         /* sigwait takes the mask of signals to allow through */
         rc = sigwait(&gc_sigset, &sig);
         gc_assert(rc == 0 && sig == SIG_STOP_FOR_GC);
@@ -846,13 +846,17 @@ static void detach_os_thread(init_thread_data *scribble)
 #if defined(LISP_FEATURE_X86_64) && !defined(LISP_FEATURE_WIN32)
 extern void funcall_alien_callback(lispobj arg0, lispobj arg1, lispobj arg2,
                                    struct thread* thread)
-  __attribute__((sysv_abi));
+  SBCL_SYSV_ABI;
 #endif
 
 /* This function's address is assigned into a static symbol's value slot,
  * so it has to look like a fixnum. lp#1991485 */
-void __attribute__((aligned(8)))
+#ifdef _MSC_VER
+void callback_wrapper_trampoline_c(lispobj arg0, lispobj arg1, lispobj arg2)
+#else
+void SBCL_ALIGNED(8)
 callback_wrapper_trampoline(lispobj arg0, lispobj arg1, lispobj arg2)
+#endif
 {
     struct thread* th = get_sb_vm_thread();
     if (!th) {                  /* callback invoked in non-lisp thread */

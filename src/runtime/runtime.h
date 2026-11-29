@@ -116,7 +116,7 @@ extern char *copied_string (char *string);
 // casting to void is no longer enough to suppress a warning about unused
 // results of libc functions declared with warn_unused_result.
 // from http://git.savannah.gnu.org/cgit/gnulib.git/tree/lib/ignore-value.h
-#if 3 < __GNUC__ + (4 <= __GNUC_MINOR__)
+#if defined(__GNUC__) && 3 < __GNUC__ + (4 <= __GNUC_MINOR__)
 # define ignore_value(x) \
       (__extension__ ({ __typeof__ (x) __x = (x); (void) __x; }))
 #else

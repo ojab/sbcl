@@ -138,7 +138,7 @@ void *handle_fun_end_breakpoint(os_context_t *context)
     DX_ALLOC_SAP(context_sap, context);
 #ifdef LISP_FEATURE_TLS_BASED_MV_RETURN
     struct thread *th = get_sb_vm_thread();
-    __typeof__(th->mv_return_values) saved_mv_return_values;
+    lispobj saved_mv_return_values[sizeof(th->mv_return_values) / sizeof(lispobj)];
     memcpy(saved_mv_return_values, th->mv_return_values, sizeof saved_mv_return_values);
     unsigned char saved_mv_count = th->state_word.mv_count;
     void *old_misc = th->breakpoint_misc;

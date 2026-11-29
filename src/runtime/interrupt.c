@@ -358,7 +358,7 @@ static void sigaddset_deferrable(sigset_t *s) {
 }
 
 static void
-sigaddset_gc(sigset_t __attribute__((unused)) *sigset)
+sigaddset_gc(sigset_t SBCL_UNUSED *sigset)
 {
 #if THREADS_USING_GCSIGNAL
     sigaddset(sigset,SIG_STOP_FOR_GC);
@@ -684,7 +684,7 @@ void maybe_save_gc_mask_and_block_deferrables(os_context_t *context)
  * enabled, without the protection of *GC-INHIBIT* T and there is gc
  * (or stop for gc) pending, but we haven't trapped yet? */
 int
-in_leaving_without_gcing_race_p(struct thread __attribute__((unused)) *thread)
+in_leaving_without_gcing_race_p(struct thread SBCL_UNUSED *thread)
 {
     return ((read_TLS(IN_WITHOUT_GCING,thread) != NIL) &&
             (read_TLS(INTERRUPTS_ENABLED,thread) != NIL) &&
@@ -864,7 +864,7 @@ void fake_foreign_function_call(os_context_t *context)
  * the usual signal mask will be restored from the context when the handler
  * finishes.  Otherwise, be careful */
 void
-undo_fake_foreign_function_call(os_context_t __attribute__((unused)) *context)
+undo_fake_foreign_function_call(os_context_t SBCL_UNUSED *context)
 {
     struct thread *thread = get_sb_vm_thread();
     /* Block all blockable signals. */
@@ -1549,7 +1549,7 @@ undefined_alien_function(void)
 #endif
 
 
-void lower_thread_control_stack_guard_page(__attribute__((unused)) struct thread *th)
+void lower_thread_control_stack_guard_page(SBCL_UNUSED struct thread *th)
 {
 #if !(defined LISP_FEATURE_WIN32 && defined LISP_FEATURE_C_STACK_IS_CONTROL_STACK)
     protect_control_stack_guard_page(0, th);
@@ -1561,7 +1561,7 @@ void lower_thread_control_stack_guard_page(__attribute__((unused)) struct thread
 #endif
 }
 
-void reset_thread_control_stack_guard_page(__attribute__((unused)) struct thread *th)
+void reset_thread_control_stack_guard_page(SBCL_UNUSED struct thread *th)
 {
 #ifndef LISP_FEATURE_WIN32
     memset(CONTROL_STACK_GUARD_PAGE(th), 0, os_vm_page_size);
@@ -1623,7 +1623,7 @@ bool handle_guard_page_triggered(os_context_t *context,os_vm_address_t addr)
 
     unsigned int astk_guard_size = os_reported_page_size; // alien
     unsigned int bstk_guard_size = os_reported_page_size; // binding
-    __attribute__((unused)) unsigned int
+    SBCL_UNUSED unsigned int
                  cstk_guard_size = os_vm_page_size;       // control
 
 #if !(defined LISP_FEATURE_WIN32 && defined LISP_FEATURE_C_STACK_IS_CONTROL_STACK)
@@ -1931,8 +1931,8 @@ void install_handler(int signal, lispobj handler)
 /* This must not go through lisp as it's allowed anytime, even when on
  * the altstack. */
 void
-sigabrt_handler(int __attribute__((unused)) signal,
-                siginfo_t __attribute__((unused)) *info,
+sigabrt_handler(int SBCL_UNUSED signal,
+                siginfo_t SBCL_UNUSED *info,
                 os_context_t *context)
 {
     /* Save the interrupt context. No need to undo it, since lose()
@@ -1951,7 +1951,7 @@ interrupt_init(void)
     eventdata = calloc(EVENTBUFMAX+10, N_WORD_BYTES);
 #endif
 #ifdef LISP_FEATURE_UNIX
-    int __attribute__((unused)) i;
+    int SBCL_UNUSED i;
     sigemptyset(&deferrable_sigset);
     sigemptyset(&blockable_sigset);
     sigemptyset(&gc_sigset);

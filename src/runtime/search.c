@@ -94,7 +94,7 @@ lispobj *search_all_gc_spaces(void *pointer)
     return NULL;
 }
 
-static int __attribute__((unused)) strcmp_ucs4_ascii(uint32_t* a, unsigned char* b,
+static int SBCL_UNUSED strcmp_ucs4_ascii(uint32_t* a, unsigned char* b,
                                                      bool ignore_case)
 {
     int i = 0;

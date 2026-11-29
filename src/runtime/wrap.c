@@ -52,6 +52,11 @@
 #include "runtime.h"
 #include "wrap.h"
 
+#ifdef _MSC_VER
+#define stat _stat64
+#define fstat _fstat64
+#endif
+
 /* Although it might seem as though this should be in some standard
    Unix header, according to Perry E. Metzger, in a message on
    sbcl-devel dated 2004-03-29, this is the POSIXly-correct way of

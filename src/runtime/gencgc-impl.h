@@ -216,10 +216,16 @@ struct generation {
 
 extern struct generation generations[NUM_GENERATIONS];
 
-struct __attribute__((packed)) corefile_pte {
+#ifdef _MSC_VER
+#pragma pack(push, 1)
+#endif
+struct SBCL_PACKED corefile_pte {
   uword_t sso; // scan start offset
   page_words_t words_used; // low bit is the 'large object' flag
 };
+#ifdef _MSC_VER
+#pragma pack(pop)
+#endif
 
 /* When computing a card index we never subtract the heap base, which simplifies
  * code generation. The heap base is guaranteed to be GC-page-aligned.
@@ -292,7 +298,7 @@ extern void gc_close_collector_regions(int);
 
 #define SET_ALLOCATED_BIT(x)
 void *collector_alloc_fallback(struct alloc_region*,sword_t,int);
-static inline void* __attribute__((unused))
+static inline void* SBCL_UNUSED
 gc_general_alloc(struct alloc_region* region, sword_t nbytes, int page_type)
 {
     void *new_obj = region->free_pointer;
@@ -333,7 +339,7 @@ extern generation_index_t from_space, new_space;
 // Return true only if 'obj' must be *physically* transported to survive gc.
 // Return false if obj is in the immobile space regardless of its generation.
 // Pretend pinned objects are not in oldspace so that they don't get moved.
-static bool __attribute__((unused))
+static bool SBCL_UNUSED
 from_space_p(lispobj obj)
 {
     gc_dcheck(compacting_p());
@@ -343,7 +349,7 @@ from_space_p(lispobj obj)
     return page_table[page_index].gen == from_space && !pinned_p(obj, page_index);
 }
 
-static bool __attribute__((unused)) new_space_p(lispobj obj)
+static bool SBCL_UNUSED new_space_p(lispobj obj)
 {
     gc_dcheck(compacting_p());
     page_index_t page_index = find_page_index((void*)obj);
@@ -524,8 +530,8 @@ static inline void unprotect_page(void* addr, unsigned char mark)
 // but are forced to call mprotect() because it's the only choice.
 // Unlike with NON_FAULTING_STORE, in this case we actually do want to record that
 // the ensuing store toggles the WP bit without invoking the fault handler.
-static inline void notice_pointer_store(__attribute__((unused)) void* base_addr,
-                                        __attribute__((unused)) void* slot_addr) {
+static inline void notice_pointer_store(SBCL_UNUSED void* base_addr,
+                                        SBCL_UNUSED void* slot_addr) {
 #ifdef LISP_FEATURE_SOFT_CARD_MARKS
     int card = addr_to_card_index(base_addr);
     // STICKY is stronger than MARKED. Only change if UNMARKED.
@@ -539,7 +545,7 @@ static inline void notice_pointer_store(__attribute__((unused)) void* base_addr,
 static inline void vector_notice_pointer_store(void* addr) {
     notice_pointer_store(addr, addr);
 }
-static inline void ensure_non_ptr_word_writable(__attribute__((unused)) void* addr)
+static inline void ensure_non_ptr_word_writable(SBCL_UNUSED void* addr)
 {
     // there's nothing to "ensure" if using software card marks
 #ifndef LISP_FEATURE_SOFT_CARD_MARKS
@@ -625,7 +631,7 @@ typedef unsigned int page_bytes_t;
 //#define SCAN_START_OFS_MAX 0x3fff
 #define SCAN_START_OFS_MAX UINT_MAX
 
-static void __attribute__((unused))
+static void SBCL_UNUSED
 set_page_scan_start_offset(page_index_t index, os_vm_size_t offset)
 {
     // If the offset is nonzero and page-aligned
@@ -656,7 +662,7 @@ static os_vm_size_t scan_start_offset_iterated(page_index_t index)
     return (os_vm_size_t)tot_offset_in_pages << GENCGC_PAGE_SHIFT;
 }
 
-static os_vm_size_t  __attribute__((unused)) page_scan_start_offset(page_index_t index)
+static os_vm_size_t  SBCL_UNUSED page_scan_start_offset(page_index_t index)
 {
     return page_table[index].scan_start_offset_ != SCAN_START_OFS_MAX
         ? (os_vm_size_t)(page_table[index].scan_start_offset_ & ~1)
@@ -707,7 +713,7 @@ page_starts_contiguous_block_p(page_index_t page_index)
 /* True if the page is the last page in a contiguous block. */
 static inline bool
 page_ends_contiguous_block_p(page_index_t page_index,
-                             generation_index_t __attribute__((unused)) gen)
+                             generation_index_t SBCL_UNUSED gen)
 {
     /* Re. this next test: git rev c769dd53 said that there was a bug when we don't
      * test page_bytes_used, but I fail to see how 'page_starts_contiguous_block_p'
@@ -799,7 +805,7 @@ generation_index_t gc_gen_of(lispobj obj, int defaultval);
 /* Return true if OBJ has already survived the current GC.
  * This is actually a lot of code, but the C compiler may choose to
  * inline because it's static. "unused" since not all includers need it */
-__attribute__((unused)) static bool taggedptr_alivep_impl(lispobj obj)
+SBCL_UNUSED static bool taggedptr_alivep_impl(lispobj obj)
 {
     /* Check for a pointer to dynamic space before considering immobile space.
        Based on the relative size of the spaces, this should be a win because

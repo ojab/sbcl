@@ -197,7 +197,7 @@ static void block_set_size(block_header_t *block, size_t size)
     block->_nwords = (size >> WORD_SHIFT) + 1;
 }
 
-__attribute__((unused)) static int block_is_last(const block_header_t *block)
+static int block_is_last(const block_header_t *block)
 {
     return block->_nwords <= 2;
 }

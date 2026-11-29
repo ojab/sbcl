@@ -86,7 +86,7 @@ static inline unsigned int symbol_linkage_index(struct symbol* s) {
     return fdefn_linkage_index((struct fdefn*)s);
 }
 
-static lispobj __attribute__((unused)) symbol_function(struct symbol* s) {
+static lispobj SBCL_UNUSED symbol_function(struct symbol* s) {
     return s->fdefn;
 }
 
@@ -100,7 +100,7 @@ static lispobj __attribute__((unused)) symbol_function(struct symbol* s) {
 #else
 
 #include "genesis/static-symbols.h"
-static lispobj __attribute__((unused)) symbol_function(struct symbol* symbol)
+static lispobj SBCL_UNUSED symbol_function(struct symbol* symbol)
 {
     if (symbol->fdefn && symbol->fdefn != NIL) return FDEFN(symbol->fdefn)->fun;
     return NIL;

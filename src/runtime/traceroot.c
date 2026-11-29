@@ -52,8 +52,11 @@ typedef uintptr_t traceroot_pointer;
 /// Each "layer" is a set of objects reachable by tracing one reverse pointer
 /// from any object in the previously built layer.
 /// An object will not appear in more than one layer.
+#ifdef _MSC_VER
+#pragma pack(push, 1)
+#endif
 struct layer {
-    struct __attribute((packed)) node {
+    struct SBCL_PACKED node {
         lispobj object; // With lowtag
         // Which 0-relative word in this object points to any object
         // in the next layer (closer to the intended target object).
@@ -62,6 +65,9 @@ struct layer {
     struct layer* next;
     int count;
 };
+#ifdef _MSC_VER
+#pragma pack(pop)
+#endif
 
 /// memory in which to build the object lists comprising the
 /// values in 'inverted_heap', the hashtable which maps each object
@@ -256,7 +262,7 @@ static lispobj* get_stackptr(struct thread* th)
  * Return the program counter associated with that frame. */
 static char* NO_SANITIZE_MEMORY deduce_thread_pc(struct thread* th, void** addr)
 {
-    uword_t* fp = __builtin_frame_address(0);
+    uword_t* fp = SBCL_FRAME_ADDRESS();
     char* return_pc = 0;
 
     if (th != get_sb_vm_thread()) {
@@ -298,7 +304,7 @@ deduce_thread(uword_t pointer, char** pc)
 }
 #endif
 
-static __attribute__((unused)) int tls_index_ok(lispobj tlsindex, struct vector* ignored_objects)
+static SBCL_UNUSED int tls_index_ok(lispobj tlsindex, struct vector* ignored_objects)
 {
     if (ignored_objects) {
         int i;
@@ -311,7 +317,7 @@ static __attribute__((unused)) int tls_index_ok(lispobj tlsindex, struct vector*
 }
 
 // Return any key in common between the two supplied tables
-__attribute__((unused))
+SBCL_UNUSED
 static uword_t table_intersect(struct hopscotch_table *tbl1,
                                struct hopscotch_table *tbl2)
 {
@@ -960,7 +966,7 @@ static void* compute_heap_inverse(bool keep_leaves,
 };
 
 // FIXME: precise registers don't use this yet
-__attribute__((unused)) static void add_to_roots(os_context_register_t word, void* arg)
+SBCL_UNUSED static void add_to_roots(os_context_register_t word, void* arg)
 {
     lispobj* obj = valid_ambiguous_pointer_p(word, 1);
     // fprintf(stderr, "  reg %lx -> %p\n", word, obj);

@@ -126,7 +126,7 @@ static inline void scav1(lispobj* addr, lispobj object)
      * because it is legal to access page_table at index -1.
      * Therefore, when the object is in from_space, we incur one fewer branch */
 
-    __attribute__((unused)) page_index_t page = find_page_index((void*)object);
+    SBCL_UNUSED page_index_t page = find_page_index((void*)object);
 #ifndef LISP_FEATURE_MARK_REGION_GC
     if (page_table[page].gen == from_space) {
 #else
@@ -157,7 +157,7 @@ static inline void scav1(lispobj* addr, lispobj object)
 //// General boxed object scav/trans/size functions
 
 #define DEF_SCAV_BOXED(suffix, sizer) \
-  static sword_t __attribute__((unused)) \
+  static sword_t SBCL_UNUSED \
   scav_##suffix(lispobj *where, lispobj header) { \
       return 1 + scavenge(where+1, sizer(header)); \
   } \
@@ -742,7 +742,7 @@ scav_other_pointer(lispobj *where, lispobj object)
  */
 
 static sword_t size_filler(lispobj *where) {  return filler_total_nwords(*where); }
-static sword_t scav_filler(__attribute__((unused)) lispobj *where, lispobj object) {
+static sword_t scav_filler(SBCL_UNUSED lispobj *where, lispobj object) {
     return filler_total_nwords(object);
 }
 
@@ -805,7 +805,7 @@ static void scav_linkage_cell(int linkage_index)
     if (new != taggedptr) linkage_space[linkage_index] = new + (entrypoint - taggedptr);
 }
 #endif
-void scav_code_linkage_cells(__attribute__((unused)) struct code* c)
+void scav_code_linkage_cells(SBCL_UNUSED struct code* c)
 {
 #ifdef LISP_FEATURE_LINKAGE_SPACE
     const unsigned int smallvec_elts =
@@ -833,7 +833,7 @@ void scav_code_linkage_cells(__attribute__((unused)) struct code* c)
 }
 
 static sword_t scav_symbol(lispobj *where,
-                           __attribute__((unused)) lispobj header) {
+                           SBCL_UNUSED lispobj header) {
     struct symbol* s = (void*)where;
 #ifdef LISP_FEATURE_64_BIT
 # ifdef LISP_FEATURE_LINKAGE_SPACE
@@ -862,7 +862,7 @@ static lispobj trans_symbol(lispobj object) {
     return gc_copy_object(object, ALIGN_UP(SYMBOL_SIZE,2),
                           small_mixed_region, PAGE_TYPE_SMALL_MIXED);
 }
-static sword_t size_symbol(lispobj __attribute__((unused)) *where) {
+static sword_t size_symbol(lispobj SBCL_UNUSED *where) {
     return ALIGN_UP(SYMBOL_SIZE,2);
 }
 
@@ -1013,7 +1013,7 @@ static inline size_t bignum_nwords(lispobj header) {
 static inline sword_t size_bignum(lispobj *where) {
     return bignum_nwords(*where);
 }
-static sword_t scav_bignum(lispobj __attribute__((unused)) *where, lispobj header) {
+static sword_t scav_bignum(lispobj SBCL_UNUSED *where, lispobj header) {
     return bignum_nwords(header);
 }
 static lispobj trans_bignum(lispobj object)
@@ -1040,7 +1040,7 @@ lispobj decode_fdefn_rawfun(struct fdefn* fdefn) {
 }
 
 static sword_t
-scav_fdefn(lispobj *where, lispobj __attribute__((unused)) object)
+scav_fdefn(lispobj *where, lispobj SBCL_UNUSED object)
 {
     struct fdefn *fdefn = (struct fdefn *)where;
 #ifdef LISP_FEATURE_LINKAGE_SPACE
@@ -1059,7 +1059,7 @@ scav_fdefn(lispobj *where, lispobj __attribute__((unused)) object)
 static lispobj trans_fdefn(lispobj object) {
     return gc_copy_object(object, FDEFN_SIZE, small_mixed_region, PAGE_TYPE_SMALL_MIXED);
 }
-static sword_t size_fdefn(lispobj __attribute__((unused)) *where) {
+static sword_t size_fdefn(lispobj SBCL_UNUSED *where) {
     return FDEFN_SIZE;
 }
 
@@ -1075,7 +1075,7 @@ static inline sword_t size_unboxed(lispobj *where) {
     return ALIGN_UP((byte + 1), 2);
 }
 static sword_t
-scav_unboxed(lispobj __attribute__((unused)) *where, lispobj object)
+scav_unboxed(lispobj SBCL_UNUSED *where, lispobj object)
 {
     sword_t length = (HeaderValue(object) & 0xFF) + 1;
     return ALIGN_UP(length, 2);
@@ -1160,7 +1160,7 @@ static inline uword_t NWORDS(uword_t x, uword_t n_bits)
 #define SPECIALIZED_VECTOR_ARGS unboxed_region, PAGE_TYPE_UNBOXED
 #endif
 
-static inline void check_shadow_bits(__attribute((unused)) lispobj* v) {
+static inline void check_shadow_bits(SBCL_UNUSED lispobj* v) {
 #ifdef LISP_FEATURE_UBSAN
     if (is_lisp_pointer(v[1])) {
         scavenge(v + 1, 1); // shadow bits
@@ -1177,19 +1177,19 @@ static inline void check_shadow_bits(__attribute((unused)) lispobj* v) {
 }
 
 #define DEF_SPECIALIZED_VECTOR(name, nwords) \
-  static sword_t __attribute__((unused)) scav_##name(\
-      lispobj *where, lispobj __attribute__((unused)) header) { \
+  static sword_t SBCL_UNUSED scav_##name(\
+      lispobj *where, lispobj SBCL_UNUSED header) { \
     check_shadow_bits(where); \
     sword_t length = vector_len(((struct vector*)where)); \
     return ALIGN_UP(nwords + 2, 2); \
   } \
-  static lispobj __attribute__((unused)) trans_##name(lispobj object) { \
+  static lispobj SBCL_UNUSED trans_##name(lispobj object) { \
     gc_dcheck(lowtag_of(object) == OTHER_POINTER_LOWTAG); \
     sword_t length = vector_len(VECTOR(object)); \
     return copy_potential_large_object(object, ALIGN_UP(nwords + 2, 2), \
                              SPECIALIZED_VECTOR_ARGS); \
   } \
-  static sword_t __attribute__((unused)) size_##name(lispobj *where) { \
+  static sword_t SBCL_UNUSED size_##name(lispobj *where) { \
     sword_t length = vector_len(((struct vector*)where)); \
     return ALIGN_UP(nwords + 2, 2); \
   }
@@ -1217,7 +1217,7 @@ DEF_SCAV_TRANS_SIZE_UB(128)
  * (https://en.wikipedia.org/wiki/Ephemeron)
  * that otherwise can only be simulated very inefficiently in SBCL as a weak hash-table
  * containing a single key */
-static sword_t scav_weakptr(lispobj *where, lispobj __attribute__((unused)) object)
+static sword_t scav_weakptr(lispobj *where, lispobj SBCL_UNUSED object)
 {
     if (weakptr_vectorp((struct weak_pointer*)where)) {
         add_to_weak_vector_list(where, *where); // treat it like weak simple-vector
@@ -1490,7 +1490,7 @@ void finalizer_thread_wake (int run_hooks) {
         ignore_value(mutex_acquire(&finalizer_mutex));
         // This has to be atomic because the finalizer thread doesn't acquire
         // the mutex when decrementing
-        __sync_add_and_fetch(&SYMBOL(RUN_GC_HOOKS)->value, make_fixnum(1));
+        SBCL_SYNC_ADD_AND_FETCH(&SYMBOL(RUN_GC_HOOKS)->value, make_fixnum(1));
         CONDITION_VAR_WAKE_ALL(&finalizer_condvar);
         ignore_value(mutex_release(&finalizer_mutex));
     } else { // just poke the finalizer thread and hope it runs something
@@ -1571,7 +1571,7 @@ static inline bool stable_eql_hash_p(lispobj obj)
  * more efficient.
  */
 #define SCAV_ENTRIES(entry_alivep, defer)                                      \
-    bool __attribute__((unused)) any_deferred = 0;                             \
+    bool SBCL_UNUSED any_deferred = 0;                             \
     bool rehash = 0;                                                           \
     unsigned hwm = KV_PAIRS_HIGH_WATER_MARK(data);                             \
     unsigned i;                                                                \
@@ -2179,7 +2179,8 @@ valid_tagged_pointer_p(lispobj pointer)
     return 0;
 }
 
-static bool can_invoke_post_gc(__attribute__((unused)) struct thread* th,
+#ifndef LISP_FEATURE_WIN32
+static bool can_invoke_post_gc(SBCL_UNUSED struct thread* th,
                                   sigset_t *context_sigmask)
 {
 #ifdef LISP_FEATURE_SB_THREAD
@@ -2210,11 +2211,12 @@ static bool can_invoke_post_gc(__attribute__((unused)) struct thread* th,
 #endif
     return !deferrables_blocked_p(context_sigmask);
 }
+#endif
 
 bool maybe_gc(os_context_t *context)
 {
     lispobj gc_happened;
-    __attribute__((unused)) struct thread *thread = get_sb_vm_thread();
+    SBCL_UNUSED struct thread *thread = get_sb_vm_thread();
     bool were_in_lisp = !foreign_function_call_active_p(thread);
 
     if (were_in_lisp) {
@@ -2324,14 +2326,24 @@ scrub_thread_control_stack(struct thread *th)
      * a routine in $ARCH-assem.S. */
     extern void arch_scrub_control_stack(os_vm_address_t)
 #ifdef LISP_FEATURE_X86_64
-        __attribute__((sysv_abi))
+        SBCL_SYSV_ABI
 #endif
         ;
     os_vm_address_t guard_upper_bound =
         th->state_word.control_stack_guard_page_protected
         ? CONTROL_STACK_RETURN_GUARD_PAGE(th)
         : CONTROL_STACK_RETURN_GUARD_PAGE(th) + STACK_GUARD_SIZE;
+#ifdef _MSC_VER
+    /* Commit the native stack range before the assembly scrubber writes it. */
+    os_commit_memory((os_vm_address_t)guard_upper_bound,
+                     (os_vm_size_t)((char *)&th - (char *)guard_upper_bound));
+#endif
     arch_scrub_control_stack(guard_upper_bound);
+#ifdef _MSC_VER
+    DWORD old_protection;
+    gc_assert(VirtualProtect((LPVOID)guard_upper_bound, os_reported_page_size,
+                             PAGE_READWRITE | PAGE_GUARD, &old_protection));
+#endif
 #else
     os_vm_address_t guard_page_address = CONTROL_STACK_GUARD_PAGE(th);
     os_vm_address_t hard_guard_page_address = CONTROL_STACK_HARD_GUARD_PAGE(th);
@@ -2473,8 +2485,8 @@ static void push_in_ordinary_list(struct symbol* list_holder, lispobj element)
     lispobj old = list_holder->value;
     cons->cdr = old;
     lispobj new = make_lispobj(cons, LIST_POINTER_LOWTAG);
-    lispobj __attribute__((unused)) actual =
-        __sync_val_compare_and_swap(&list_holder->value, old, new);
+    lispobj SBCL_UNUSED actual =
+        SBCL_SYNC_VAL_COMPARE_AND_SWAP(&list_holder->value, old, new);
     gc_assert(actual == old);
 #ifdef LISP_FEATURE_MARK_REGION_GC
     set_allocation_bit_mark(cons);
@@ -2658,8 +2670,8 @@ static int dump_completely_p(lispobj* obj, struct verify_state* state)
     return 0;
 }
 
-static void hexdump_control_stacks(__attribute__((unused)) void* approximate_stackptr,
-                                   __attribute__((unused)) FILE *stream)
+static void hexdump_control_stacks(SBCL_UNUSED void* approximate_stackptr,
+                                   SBCL_UNUSED FILE *stream)
 {
 #ifdef LISP_FEATURE_C_STACK_IS_CONTROL_STACK
     struct thread* th;
@@ -2936,7 +2948,7 @@ https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/zero-oopsla-
  * OS. Generally done after a large GC.
  */
 #if !defined LISP_FEATURE_DARWIN_JIT && !defined LISP_FEATURE_WIN32
-static void __attribute__((unused))
+static void SBCL_UNUSED
 zero_range_with_mmap(os_vm_address_t addr, os_vm_size_t length) {
 #ifdef LISP_FEATURE_LINUX
     // We use MADV_DONTNEED only on Linux due to differing semantics from BSD.
@@ -2999,7 +3011,7 @@ static inline void memset_page_range(int byte, page_index_t start, page_index_t 
 #if defined LISP_FEATURE_RISCV && defined LISP_FEATURE_LINUX // KLUDGE
 int mmap_does_not_zero;
 #endif
-void prepare_pages(__attribute__((unused)) bool commit,
+void prepare_pages(SBCL_UNUSED bool commit,
                    page_index_t start, page_index_t end,
                    int page_type, generation_index_t generation) {
     gc_assert(end >= start);

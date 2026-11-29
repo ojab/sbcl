@@ -264,7 +264,7 @@ static int get_freeish_page(int hint_page, int attributes)
       page_attr_packed = fixedobj_pages[page].attr.packed;
       if (page_attr_packed == 0)
           if ((page_attr_packed =
-               __sync_val_compare_and_swap(&fixedobj_pages[page].attr.packed,
+               SBCL_SYNC_VAL_COMPARE_AND_SWAP(&fixedobj_pages[page].attr.packed,
                                            0, attributes)) == 0) {
               // Atomically assign MAX(old_free_pointer, new_free_pointer)
               // into the free pointer.
@@ -272,9 +272,9 @@ static int get_freeish_page(int hint_page, int attributes)
               old_free_pointer = fixedobj_free_pointer;
               while (new_free_pointer > old_free_pointer) {
                   actual_old =
-                    __sync_val_compare_and_swap(&fixedobj_free_pointer,
-                                                old_free_pointer,
-                                                new_free_pointer);
+                    (lispobj*)SBCL_SYNC_VAL_COMPARE_AND_SWAP(&fixedobj_free_pointer,
+                                                             old_free_pointer,
+                                                             new_free_pointer);
                   if (actual_old == old_free_pointer)
                       break;
                   old_free_pointer = actual_old;
@@ -344,7 +344,7 @@ alloc_immobile_fixedobj(int size_class, int spacing_words, uword_t header)
   page = fixedobj_page_hint[size_class];
   if (!page) {
       page = get_freeish_page(0, page_attributes);
-      __sync_val_compare_and_swap(&fixedobj_page_hint[size_class], 0, page);
+      SBCL_SYNC_VAL_COMPARE_AND_SWAP(&fixedobj_page_hint[size_class], 0, page);
   }
 
   /* BUG: This assertion is itself buggy and has to be commented out
@@ -374,7 +374,7 @@ alloc_immobile_fixedobj(int size_class, int spacing_words, uword_t header)
           word = *(lispobj*)obj_ptr;
           char *next_obj_ptr = obj_ptr + spacing_in_bytes;
           if (fixnump(word) // a fixnum marks free space
-              && __sync_bool_compare_and_swap((lispobj*)obj_ptr,
+              && SBCL_SYNC_BOOL_COMPARE_AND_SWAP((lispobj*)obj_ptr,
                                               word, header)) {
               // The value formerly in the header word was the offset to
               // the next hole. Use it to update the freelist pointer.
@@ -382,7 +382,7 @@ alloc_immobile_fixedobj(int size_class, int spacing_words, uword_t header)
               int new_free_index = next_obj_ptr + word - page_data;
               fixedobj_pages[page].free_index = new_free_index;
               // Indicate in the generation mask that there is a generation0 object
-              __sync_fetch_and_or(&fixedobj_pages[page].attr.parts.gens_, 1);
+              SBCL_SYNC_FETCH_AND_OR(&fixedobj_pages[page].attr.parts.gens_, 1);
               return compute_lispobj((lispobj*)obj_ptr);
           }
           // If some other thread updated the free_index
@@ -395,7 +395,7 @@ alloc_immobile_fixedobj(int size_class, int spacing_words, uword_t header)
       page = get_freeish_page(page+1 >= npages ? 0 : page+1,
                               page_attributes);
       // try to update the hint
-      __sync_val_compare_and_swap(&fixedobj_page_hint[size_class],
+      SBCL_SYNC_VAL_COMPARE_AND_SWAP(&fixedobj_page_hint[size_class],
                                   old_page, page);
   } while (1);
 }
@@ -845,7 +845,7 @@ sweep_fixedobj_pages(int raise)
     // By storing in the page table the count of holes that really existed
     // at the start of the prior GC, and subtracting from that the number
     // that exist now, we know how much usable space was obtained (per page).
-    __attribute__((unused)) int n_holes = 0;
+    SBCL_UNUSED int n_holes = 0;
 
     SETUP_GENS();
 
@@ -1041,7 +1041,7 @@ static int page_attributes_valid;
 
 // Set the characteristics of each used page at image startup time.
 void immobile_space_coreparse(uword_t fixedobj_len,
-                              __attribute__((unused)) uword_t text_len)
+                              SBCL_UNUSED uword_t text_len)
 {
     int n_pages, word_idx, page;
     generation_index_t gen = CORE_PAGE_GENERATION;
@@ -1441,7 +1441,7 @@ static void apply_absolute_fixups(lispobj fixups, struct code* code)
 }
 #endif
 
-static void __attribute__((unused)) adjust_linkage_cell(int linkage_index)
+static void SBCL_UNUSED adjust_linkage_cell(int linkage_index)
 {
     if (!linkage_index) return;
     char* entrypoint = (char*)linkage_space[linkage_index];
@@ -1622,7 +1622,7 @@ static void place_fixedobj(lispobj* obj, int size_in_bytes,
           lose("Unexpected widetag %x", widetag);
       char* new = *alloc_ptr;
       char* page_end =
-          PTR_ALIGN_DOWN(new, IMMOBILE_CARD_BYTES) + IMMOBILE_CARD_BYTES;
+          (char*)PTR_ALIGN_DOWN(new, IMMOBILE_CARD_BYTES) + IMMOBILE_CARD_BYTES;
       // compute space remaining, possibly negative,
       // if this object were placed on the page.
       int space_avail = (page_end - new) - size_in_bytes;
@@ -1662,7 +1662,7 @@ static inline int nwords_to_layout_size_class(unsigned int nwords) {
 static void place_layout(lispobj* obj,
                          struct size_class size_classes[],
                          char** alloc_ptr,
-                         __attribute__((unused)) char *alloc_ptr_limit)
+                         SBCL_UNUSED char *alloc_ptr_limit)
 {
     // Layouts may occur in different sizes.
     int nwords = 1 + (instance_length(*obj) | 1);
@@ -2036,5 +2036,5 @@ lispobj layout_slot_cas(lispobj layout, lispobj old, lispobj new, int slot)
     struct instance *i = INSTANCE(layout);
     low_page_index_t page = find_fixedobj_page_index(i);
     SET_WP_FLAG(page, WRITE_PROTECT_CLEARED);
-    return __sync_val_compare_and_swap(&i->slots[slot], old, new);
+    return SBCL_SYNC_VAL_COMPARE_AND_SWAP(&i->slots[slot], old, new);
 }

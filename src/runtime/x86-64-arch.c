@@ -12,6 +12,10 @@
 #define _GNU_SOURCE /* for REG_RAX etc. from sys/ucontext */
 
 #include <stdio.h>
+#ifdef _MSC_VER
+#include <immintrin.h>
+#include <intrin.h>
+#endif
 
 #include "genesis/sbcl.h"
 #include "runtime.h"
@@ -50,7 +54,7 @@ static void cpuid(unsigned info, unsigned subinfo,
 {
 #ifdef _MSC_VER
   int regs[4];
-  __cpuid(regs, info);
+  __cpuidex(regs, info, subinfo);
   *eax = regs[0];
   *ebx = regs[1];
   *ecx = regs[2];
@@ -67,9 +71,15 @@ static void cpuid(unsigned info, unsigned subinfo,
 
 static void xgetbv(unsigned *eax, unsigned *edx)
 {
+#ifdef _MSC_VER
+    unsigned __int64 value = _xgetbv(0);
+    *eax = (unsigned)value;
+    *edx = (unsigned)(value >> 32);
+#else
     __asm__("xgetbv;"
             :"=a" (*eax), "=d" (*edx)
             : "c" (0));
+#endif
 }
 
 #define VECTOR_FILL_T "VECTOR-FILL/T"
@@ -448,8 +458,8 @@ restore_breakpoint_from_single_step(os_context_t * context)
 }
 
 void
-sigtrap_handler(int __attribute__((unused)) signal,
-                siginfo_t __attribute__((unused)) *info,
+sigtrap_handler(int SBCL_UNUSED signal,
+                siginfo_t SBCL_UNUSED *info,
                 os_context_t *context)
 {
     unsigned int trap;
@@ -473,8 +483,8 @@ sigtrap_handler(int __attribute__((unused)) signal,
 }
 
 void
-sigill_handler(int __attribute__((unused)) signal,
-               siginfo_t __attribute__((unused)) *siginfo,
+sigill_handler(int SBCL_UNUSED signal,
+               siginfo_t SBCL_UNUSED *siginfo,
                os_context_t *context) {
     unsigned char* pc = (void*)OS_CONTEXT_PC(context);
     if (UNALIGNED_LOAD16(pc) == UD2_INST) {
@@ -610,10 +620,18 @@ arch_get_fp_modes()
     unsigned int result;
     /* return the x87 exception flags ored in with the sse2
      * control+status flags */
+#ifdef _MSC_VER
+    temp = sbcl_msvc_fnstsw();
+#else
     asm ("fnstsw %0" : "=m" (temp));
+#endif
     result = temp;
     result &= 0x3F;
+#ifdef _MSC_VER
+    temp = _mm_getcsr();
+#else
     asm ("stmxcsr %0" : "=m" (temp));
+#endif
     result |= temp;
     /* flip exception mask bits */
     return result ^ (0x3F << 7);
@@ -638,7 +656,11 @@ arch_set_fp_modes(unsigned int mxcsr)
     mxcsr ^= 0x3F << 7;
 
     /* set x87 modes */
+#ifdef _MSC_VER
+    sbcl_msvc_fnstenv(&f_env);
+#else
     asm ("fnstenv %0" : "=m" (f_env));
+#endif
     /* set control word: always long double precision
      * get traps and rounding from mxcsr word */
     f_env.cw = 0x300 | ((mxcsr >> 7) & 0x3F) | (((mxcsr >> 13) & 0x3) << 10);
@@ -646,11 +668,19 @@ arch_set_fp_modes(unsigned int mxcsr)
     f_env.sw &= ~0x3F;
     f_env.sw |= (mxcsr & 0x3F);
 
+#ifdef _MSC_VER
+    sbcl_msvc_fldenv(&f_env);
+#else
     asm ("fldenv %0" : : "m" (f_env));
+#endif
 
     /* now, simply, load up the mxcsr register */
     temp = mxcsr;
+#ifdef _MSC_VER
+    _mm_setcsr(temp);
+#else
     asm ("ldmxcsr %0" : : "m" (temp));
+#endif
 }
 
 /* Return the tagged pointer for which 'entrypoint' is the starting address.
@@ -666,7 +696,7 @@ lispobj entrypoint_taggedptr(uword_t entrypoint) {
         // puts the new logical object at some totally different physical address.
         // This function doesn't know if defrag is occurring.
     } else {
-        __attribute__((unused)) unsigned char widetag = widetag_of(phdr);
+        SBCL_UNUSED unsigned char widetag = widetag_of(phdr);
         gc_assert(widetag == SIMPLE_FUN_WIDETAG || widetag == FUNCALLABLE_INSTANCE_WIDETAG);
     }
     return make_lispobj(phdr, FUN_POINTER_LOWTAG);
@@ -702,7 +732,7 @@ static unsigned int claim_index(int qty) // qty is 1 or 2
 static bool NO_SANITIZE_MEMORY
 instrumentp(uword_t* sp, uword_t** pc, uword_t* old_word)
 {
-    int __attribute__((unused)) ret = mutex_acquire(&alloc_profiler_lock);
+    int SBCL_UNUSED ret = mutex_acquire(&alloc_profiler_lock);
     gc_assert(ret);
     uword_t next_pc = *sp;
     // The instrumentation site was 8-byte aligned
@@ -791,12 +821,12 @@ void allocation_tracker_counted(uword_t* sp)
         // Ensure atomicity of the write. A plain store would probably do,
         // but since this is self-modifying code, the most stringent memory
         // order is prudent.
-        if (!__sync_bool_compare_and_swap(pc, word_at_pc, new_inst))
+        if (!SBCL_SYNC_BOOL_COMPARE_AND_SWAP(pc, word_at_pc, new_inst))
             lose("alloc profiler failed to rewrite instruction @ %p", pc);
         if (index != 2)
             record_pc((char*)pc, index, 0);
     }
-    int __attribute__((unused)) ret = mutex_release(&alloc_profiler_lock);
+    int SBCL_UNUSED ret = mutex_release(&alloc_profiler_lock);
     gc_assert(ret);
 }
 
@@ -822,26 +852,26 @@ void allocation_tracker_sized(uword_t* sp)
           0xF0 | (prefix << 8) | (0x01 << 16) | ((long)modrm << 24) | (disp << 32);
         // Overwrite the second instruction first, because as soon as the CALL
         // opcode is changed, fallthrough to the next instruction occurs.
-        if (!__sync_bool_compare_and_swap(pc+1, word_after_pc, new_inst2) ||
-            !__sync_bool_compare_and_swap(pc,   word_at_pc,    new_inst1))
+        if (!SBCL_SYNC_BOOL_COMPARE_AND_SWAP(pc+1, word_after_pc, new_inst2) ||
+            !SBCL_SYNC_BOOL_COMPARE_AND_SWAP(pc,   word_at_pc,    new_inst1))
             lose("alloc profiler failed to rewrite instructions @ %p", pc);
         if (index != 0) // can't record a PC for the overflow counts
             record_pc((char*)pc, index, 1);
     }
-    int __attribute__((unused)) ret = mutex_release(&alloc_profiler_lock);
+    int SBCL_UNUSED ret = mutex_release(&alloc_profiler_lock);
     gc_assert(ret);
 }
 #endif
 
-__attribute__((sysv_abi)) lispobj call_into_lisp(lispobj fun, lispobj *args, int nargs) {
+SBCL_SYSV_ABI lispobj call_into_lisp(lispobj fun, lispobj *args, int nargs) {
     extern lispobj call_into_lisp_(lispobj, lispobj *, int, struct thread *)
-        __attribute__((sysv_abi));
+        SBCL_SYSV_ABI;
     return call_into_lisp_(fun, args, nargs, get_sb_vm_thread());
 }
 
 lispobj call_into_lisp_first_time(lispobj fun, lispobj *args, int nargs) {
     extern lispobj call_into_lisp_first_time_(lispobj, lispobj *, int, struct thread *)
-        __attribute__((sysv_abi));
+        SBCL_SYSV_ABI;
     return call_into_lisp_first_time_(fun, args, nargs, get_sb_vm_thread());
 }
 
@@ -931,16 +961,24 @@ int futex_wait_allowing_gc(int *lock_word, int oldval)
      * in x86-64/macros.lisp. NULL-TN doesn't work because the low bit is 1.
      * So good thing #+gs-seg is currently not working for reasons aside from this */
     gc_assert((th->pseudo_atomic_bits & ~1) == (uword_t)th);
-    uword_t pa_bits = __sync_xor_and_fetch(&th->pseudo_atomic_bits, (uword_t)th);
+    uword_t pa_bits = SBCL_SYNC_XOR_AND_FETCH(&th->pseudo_atomic_bits, (uword_t)th);
     if (pa_bits == 0) {
         int result = futex_wait(lock_word, oldval, -1, 0);
         th->pseudo_atomic_bits = (uword_t)th; // become pseudo-atomic again
         return result;
     }
 #ifdef LISP_FEATURE_UD2_BREAKPOINTS
+# ifdef _MSC_VER
+    sbcl_msvc_pending_interrupt();
+# else
     asm volatile("ud2\n\t.byte %c0" : : "i"(trap_PendingInterrupt));
+# endif
 #else // No trap code follows the UD2. See sigill_handler for explanation
+# ifdef _MSC_VER
+    __ud2();
+# else
     asm volatile("ud2");
+# endif
 #endif
     int result = futex_wait(lock_word, oldval, -1, 0);
     th->pseudo_atomic_bits = (uword_t)th;

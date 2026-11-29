@@ -104,9 +104,9 @@ os_zero(os_vm_address_t addr, os_vm_size_t length)
     block_size = os_trunc_size_to_page(length);
 
     if (block_start > addr)
-        bzero((char *)addr, block_start-addr);
+        memset((char *)addr, 0, block_start-addr);
     if (block_size < length)
-        bzero((char *)block_start+block_size, length-block_size);
+        memset((char *)block_start+block_size, 0, length-block_size);
 
     if (block_size != 0) {
         /* Now deallocate and allocate the block so that it faults in
@@ -535,8 +535,8 @@ DEF_PROTECT_PAGE(control_stack_guard_page,
 DEF_PROTECT_PAGE(control_stack_return_guard_page,
                  CONTROL_STACK_RETURN_GUARD_PAGE, OS_VM_PROT_READ)
 #else
-void protect_control_stack_return_guard_page (__attribute__((unused)) int protect_p,
-                                              __attribute__((unused)) struct thread *thread) {
+void protect_control_stack_return_guard_page (SBCL_UNUSED int protect_p,
+                                              SBCL_UNUSED struct thread *thread) {
 }
 #endif
 

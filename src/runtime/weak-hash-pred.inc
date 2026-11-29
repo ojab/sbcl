@@ -1,9 +1,9 @@
 /* -*- Mode: C -*- */
 
-static int survived_gc_yet_KEY(lispobj key, lispobj __attribute__((unused)) value) {
+static int survived_gc_yet_KEY(lispobj key, lispobj SBCL_UNUSED value) {
     return !is_lisp_pointer(key) || pointer_survived_gc_yet(key);
 }
-static int survived_gc_yet_VALUE(lispobj __attribute__((unused)) key, lispobj value) {
+static int survived_gc_yet_VALUE(lispobj SBCL_UNUSED key, lispobj value) {
     return !is_lisp_pointer(value) || pointer_survived_gc_yet(value);
 }
 static int survived_gc_yet_AND(lispobj key, lispobj value) {

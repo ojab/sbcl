@@ -23,9 +23,9 @@
 
 #ifdef LISP_FEATURE_DARWIN_JIT
 
-void prepare_readonly_space(__attribute__((unused)) int purify,
-                            __attribute__((unused)) int print) {}
-void move_rospace_to_dynamic(__attribute__((unused)) int print) {}
+void prepare_readonly_space(SBCL_UNUSED int purify,
+                            SBCL_UNUSED int print) {}
+void move_rospace_to_dynamic(SBCL_UNUSED int print) {}
 
 #else
 
@@ -207,7 +207,7 @@ static lispobj readonlyize(lispobj* obj)
 // We have to take the unused arg for function signature compatibility.
 // Lambdas in C are so crappy.
 static void ensure_symbol_name_forwarded(lispobj* obj,
-                                         __attribute__((unused)) uword_t arg) {
+                                         SBCL_UNUSED uword_t arg) {
     if (widetag_of(obj) == SYMBOL_WIDETAG) {
         struct symbol* s = (void*)obj;
         lispobj* name = native_pointer(decode_symbol_name(s->name));
@@ -217,13 +217,13 @@ static void ensure_symbol_name_forwarded(lispobj* obj,
     }
 }
 
-static lispobj follow_ro_fp(lispobj ptr, __attribute__((unused)) uword_t arg) {
+static lispobj follow_ro_fp(lispobj ptr, SBCL_UNUSED uword_t arg) {
     return follow_fp(ptr); // just ignore arg
 }
-static void follow_rospace_ptrs(lispobj* obj, __attribute__((unused)) uword_t arg) {
+static void follow_rospace_ptrs(lispobj* obj, SBCL_UNUSED uword_t arg) {
     if (!forwarding_pointer_p(obj)) visit_pointer_words(obj, follow_ro_fp, 0);
 }
-static void insert_filler(lispobj* obj, __attribute__((unused)) uword_t arg) {
+static void insert_filler(lispobj* obj, SBCL_UNUSED uword_t arg) {
     if (forwarding_pointer_p(obj)) {
         sword_t nwords = object_size(native_pointer(forwarding_pointer_value(obj)));
         // TODO: huge fillers aren't really used elsewhere. Can this exceed the
@@ -329,7 +329,7 @@ static void nuke_fd_stream_buffer(lispobj* where, uword_t nullsap)
         ((struct instance*)where)->slots[INSTANCE_DATA_START] = nullsap;
 }
 
-void move_rospace_to_dynamic(__attribute__((unused)) int print)
+void move_rospace_to_dynamic(SBCL_UNUSED int print)
 {
 #ifdef LISP_FEATURE_IMMOBILE_SPACE
     extern void deport_codeblob_offsets_from_heap();

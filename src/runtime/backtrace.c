@@ -107,7 +107,7 @@ debug_function_name_from_pc (struct code* code, void *pc)
 #endif
 
     uword_t code_start_pc = 0;
-    __attribute__((unused)) uword_t start_pc = 0;
+    SBCL_UNUSED uword_t start_pc = 0;
     uword_t elsewhere_pc = 0;
     uword_t first_elsewhere_pc = 0;
     lispobj last_name = 0;
@@ -322,7 +322,7 @@ print_entry_name (lispobj name, FILE *f)
     }
 }
 
-static void __attribute__((unused))
+static void SBCL_UNUSED
 print_entry_points (struct code *code, FILE *f)
 {
     int n_funs = code_n_funs(code);
@@ -603,8 +603,8 @@ print_lisp_backtrace(int nframes, FILE *f)
 #else /* (defined(LISP_FEATURE_X86) || defined(LISP_FEATURE_X86_64)) */
 
 static int
-altstack_pointer_p(__attribute__((unused)) struct thread* thread,
-                   __attribute__((unused)) void *p) {
+altstack_pointer_p(SBCL_UNUSED struct thread* thread,
+                   SBCL_UNUSED void *p) {
 #ifndef LISP_FEATURE_WIN32
     // FIXME: shouldn't this be testing '>=' start and '<' end ?
     //        i.e. Was it only right because the calculations themselves were wrong ?
@@ -739,7 +739,9 @@ print_lisp_backtrace(int nframes, FILE *f)
     } else {
         void *fp;
 
-#ifdef LISP_FEATURE_X86
+#if defined(_MSC_VER) && defined(LISP_FEATURE_X86_64)
+        fp = SBCL_FRAME_ADDRESS();
+#elif defined(LISP_FEATURE_X86)
         asm("movl %%ebp,%0" : "=g" (fp));
 #elif defined (LISP_FEATURE_X86_64)
         asm("movq %%rbp,%0" : "=g" (fp));
@@ -762,7 +764,7 @@ int simple_fun_index_from_pc(struct code* code, char *pc)
     return -1;
 }
 
-static bool __attribute__((unused)) print_lisp_fun_name(char* pc, FILE* f)
+static bool SBCL_UNUSED print_lisp_fun_name(char* pc, FILE* f)
 {
   struct code* code;
   if (gc_managed_heap_space_p((uword_t)pc) &&
@@ -917,7 +919,7 @@ void libunwind_backtrace(struct thread *th, FILE* f)
     if (th != get_sb_vm_thread()) pthread_kill(th->os_thread, SIGXCPU);
 }
 __thread int suspended_for_bt;
-void suspend_for_backtrace(int signal, siginfo_t __attribute__((unused)) *info,
+void suspend_for_backtrace(int signal, siginfo_t SBCL_UNUSED *info,
                            os_context_t *context)
 {
     if (suspended_for_bt) {

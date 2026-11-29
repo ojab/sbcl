@@ -3532,7 +3532,7 @@ static inline unsigned int schar(struct vector* string, int index) {
     (format t "
 #define DX_ALLOC_SAP(var_name, ptr)                                 \\
 lispobj var_name;                                                   \\
-struct sap _dx_##var_name __attribute__ ((aligned (~D)));           \\
+SBCL_ALIGNED(~D) struct sap _dx_##var_name;                        \\
 do {                                                                \\
     _dx_##var_name.header = (1 << 8) | SAP_WIDETAG;                 \\
     _dx_##var_name.pointer = (char *)(ptr);                         \\
@@ -3544,12 +3544,17 @@ do {                                                                \\
   (find x sb-vm:*primitive-objects* :key #'sb-vm:primitive-object-name
         :test #'string=))
 
+(defun primitive-object-c-name (name)
+  (if (string= name "COMPLEX")
+      "complex_number"
+      (c-name (string-downcase name))))
+
 (defun output-c-primitive-obj (obj &aux (name (sb-vm:primitive-object-name obj))
                                         (slots (sb-vm:primitive-object-slots obj))
                                         (rest-slot
                                          (if (primitive-object-variable-length-p obj)
                                              (aref slots (1- (length slots))))))
-  (format t "struct ~A {~%" (c-name (string-downcase name)))
+  (format t "struct ~A {~%" (primitive-object-c-name name))
   (when (sb-vm:primitive-object-widetag obj)
     (format t "    lispobj header;~%"))
   ;; For data hiding purposes, change the name of vector->length to vector->length_.
@@ -3571,7 +3576,7 @@ do {                                                                \\
 
 (defun sub-write-primitive-object (obj lang)
   (let* ((name (sb-vm:primitive-object-name obj))
-         (c-name (c-name (string-downcase name)))
+         (c-name (primitive-object-c-name name))
          (slots (sb-vm:primitive-object-slots obj))
          (lowtag (or (symbol-value (sb-vm:primitive-object-lowtag obj)) 0)))
     (ecase lang

@@ -91,10 +91,10 @@ struct crash_thread_preamble {
 const uword_t CRASH_PREAMBLE_SIGNATURE =
     (sizeof (struct crash_preamble) << 16) | sizeof (struct crash_thread_preamble);
 
-__attribute__((unused))
-static void maybe_show_contents(__attribute__((unused)) char *legend,
-                                __attribute__((unused)) void* buf,
-                                __attribute__((unused)) long nbytes)
+SBCL_UNUSED
+static void maybe_show_contents(SBCL_UNUSED char *legend,
+                                SBCL_UNUSED void* buf,
+                                SBCL_UNUSED long nbytes)
 {
 #if 0 // def LISP_FEATURE_64_BIT
     int want = legend && (!strcmp(legend, "preamble") || legend[0] == ' ');
@@ -309,7 +309,7 @@ static int save_cmd(char **ptr, iochannel_t io) {
     }
 #if (defined LISP_FEATURE_X86 || defined LISP_FEATURE_X86_64) && defined LISP_FEATURE_SB_THREAD
     suspend_other_threads();
-    save_gc_crashdump(name, (lispobj*)__builtin_frame_address(0), 1);
+    save_gc_crashdump(name, (lispobj*)SBCL_FRAME_ADDRESS(), 1);
     unsuspend_other_threads();
 #else
     fprintf(io->out, "Unimplemented\n");
@@ -384,8 +384,8 @@ static int findpath_cmd(char **ptr, iochannel_t io) {
     // prevent the path finder from seeing the object that results from parsing the command
     lispobj* stackptr = (lispobj*)&ptr;
     // overaligned for 32-bit but doesn't matter
-    struct vector __attribute__ ((aligned (16))) result;
-    struct cons __attribute__ ((aligned (16))) list;
+    struct vector SBCL_ALIGNED(16) result;
+    struct cons SBCL_ALIGNED(16) list;
     /* Despite capturing the stack pointer coming in to this function,
      * it's very difficult to ensure that a locally allocated weak pointer
      * is not above that (and hence its value slot seen).
@@ -428,8 +428,8 @@ static int findpath_cmd(char **ptr, iochannel_t io) {
     free(wp_mem);
     return 0;
 }
-static int verify_cmd(char __attribute__((unused)) **ptr,
-                      __attribute__((unused)) iochannel_t io) {
+static int verify_cmd(char SBCL_UNUSED **ptr,
+                      SBCL_UNUSED iochannel_t io) {
     gencgc_verbose = 1;
     suspend_other_threads();
     verify_heap(0, 0);
@@ -450,8 +450,8 @@ static int gc_cmd(char **ptr, iochannel_t io) {
 }
 
 #ifdef LISP_FEATURE_IMMOBILE_SPACE
-static int tlsf_cmd(__attribute__((unused)) char **ptr,
-                    __attribute__((unused)) iochannel_t io) {
+static int tlsf_cmd(SBCL_UNUSED char **ptr,
+                    SBCL_UNUSED iochannel_t io) {
     tlsf_dump_pool(tlsf_control, tlsf_mem_start, "/dev/tty");
 #ifdef TLSF_CONFIG_DEBUG
     tlsf_check(tlsf_control);
@@ -647,8 +647,8 @@ static int print_code(char **ptr, iochannel_t io)
     return 0;
 }
 
-int verify_lisp_hashtable(__attribute__((unused)) struct hash_table* ht,
-                          __attribute__((unused)) FILE* file)
+int verify_lisp_hashtable(SBCL_UNUSED struct hash_table* ht,
+                          SBCL_UNUSED FILE* file)
 {
     int errors = 0;
 #if defined LISP_FEATURE_UNIX && defined LISP_FEATURE_64_BIT
@@ -734,9 +734,9 @@ static int pte_cmd(char **ptr, iochannel_t io)
     return 0;
 }
 
-static int regs_cmd(char __attribute__((unused)) **ptr, iochannel_t io)
+static int regs_cmd(char SBCL_UNUSED **ptr, iochannel_t io)
 {
-    struct thread __attribute__((unused)) *thread = get_sb_vm_thread();
+    struct thread SBCL_UNUSED *thread = get_sb_vm_thread();
 
     fprintf(io->out, "CSP\t=\t%p   ", access_control_stack_pointer(thread));
 #if !defined(LISP_FEATURE_X86) && !defined(LISP_FEATURE_X86_64)
@@ -832,13 +832,13 @@ static int call_cmd(char **ptr, iochannel_t io)
 }
 
 static int
-flush_cmd(char __attribute__((unused)) **ptr, __attribute__((unused)) iochannel_t io)
+flush_cmd(char SBCL_UNUSED **ptr, SBCL_UNUSED iochannel_t io)
 {
     flush_vars();
     return 0;
 }
 
-static int quit_cmd(char __attribute__((unused)) **ptr, iochannel_t io)
+static int quit_cmd(char SBCL_UNUSED **ptr, iochannel_t io)
 {
     char buf[10];
 
@@ -854,7 +854,7 @@ static int quit_cmd(char __attribute__((unused)) **ptr, iochannel_t io)
     return 0;
 }
 
-static int help_cmd(char __attribute__((unused)) **ptr, iochannel_t io)
+static int help_cmd(char SBCL_UNUSED **ptr, iochannel_t io)
 {
     struct cmd *cmd;
 
@@ -865,7 +865,7 @@ static int help_cmd(char __attribute__((unused)) **ptr, iochannel_t io)
 }
 
 static int
-exit_cmd(char __attribute__((unused)) **ptr, __attribute__((unused)) iochannel_t io)
+exit_cmd(char SBCL_UNUSED **ptr, SBCL_UNUSED iochannel_t io)
 {
     return 1; // 'done' flag
 }
@@ -922,7 +922,7 @@ static int print_context_cmd(char **ptr, iochannel_t io)
 
 static int set_context_cmd(char **ptr, iochannel_t io)
 {
-    __attribute__((unused)) struct thread *thread = get_sb_vm_thread();
+    SBCL_UNUSED struct thread *thread = get_sb_vm_thread();
 
     int index;
 
@@ -975,7 +975,7 @@ static int backtrace_cmd(char **ptr, iochannel_t io)
 static int threadbt_cmd(char **ptr, iochannel_t io)
 {
     char *addr = 0;
-    __attribute__((unused)) int all = 0;
+    SBCL_UNUSED int all = 0;
     if (!strncmp(*ptr, "all", 3)) all = 1;
     else if (!parse_addr(ptr, 1, &addr, io->out)) return 0;
 #ifdef LISP_FEATURE_BACKTRACE_ON_SIGNAL
@@ -1006,7 +1006,7 @@ static int search_cmd(char **ptr, iochannel_t io)
     return 0;
 }
 
-static int catchers_cmd(char __attribute__((unused)) **ptr, iochannel_t io)
+static int catchers_cmd(char SBCL_UNUSED **ptr, iochannel_t io)
 {
     struct catch_block *catch = (struct catch_block *)
         read_TLS(CURRENT_CATCH_BLOCK, get_sb_vm_thread());
@@ -1079,7 +1079,7 @@ static uword_t display_layouts(lispobj* where, lispobj* limit, void* arg)
    return 0;
 }
 
-static int layouts_cmd(char __attribute__((unused)) **ptr, iochannel_t io)
+static int layouts_cmd(char SBCL_UNUSED **ptr, iochannel_t io)
 {
     fprintf(io->out, "Dup, Layout, Hash, ID_Word, Classoid, Invalid, Name\n");
     struct layout_collection lc;
@@ -1172,7 +1172,7 @@ char* thread_name_from_pthread(pthread_t thread) {
     static char name[64];
 #if defined LISP_FEATURE_LINUX || defined LISP_FEATURE_DARWIN
     // doesn't seem to actualy work on macos?
-    __attribute__((unused)) int r = pthread_getname_np(thread, name, sizeof name);
+    SBCL_UNUSED int r = pthread_getname_np(thread, name, sizeof name);
     return name;
 #endif
 }
@@ -1218,7 +1218,7 @@ static void dump_eventlog(int fd, int decode_thread_names)
         i += nargs + 1;
     }
 }
-static int events_cmd(__attribute__((unused)) char **ptr, iochannel_t io) {
+static int events_cmd(SBCL_UNUSED char **ptr, iochannel_t io) {
     dump_eventlog(fileno(io->out), 0);
     return 0;
 }
@@ -1230,7 +1230,7 @@ static int events_cmd(__attribute__((unused)) char **ptr, iochannel_t io) {
 static int listener;
 int ldb_service_port;
 pthread_t ldb_service_thread;
-static void* ldb_service_main(__attribute__((unused)) void* arg) {
+static void* ldb_service_main(SBCL_UNUSED void* arg) {
     int peer;
     FILE* stream = 0;
     struct sockaddr_in sin;
@@ -1283,9 +1283,9 @@ void init_ldb_service()
 
 #ifdef STANDALONE_LDB
 # ifdef LISP_FEATURE_X86_64
-void callback_wrapper_trampoline(lispobj __attribute__((unused)) arg0,
-                                 lispobj __attribute__((unused)) arg1,
-                                 lispobj __attribute__((unused)) arg2) { }
+void callback_wrapper_trampoline(lispobj SBCL_UNUSED arg0,
+                                 lispobj SBCL_UNUSED arg1,
+                                 lispobj SBCL_UNUSED arg2) { }
 # endif
 void set_thread_state(struct thread *thread, char state, bool sigblocked) {
     lose("can't set_thread_state %p %d %d", thread, state, sigblocked);
@@ -1296,13 +1296,13 @@ int thread_wait_until_not(int undesired_state, struct thread *thread) {
 void gc_stop_the_world() { } // do nothing
 void gc_start_the_world() { } // do nothing
 
-void sig_stop_for_gc_handler(int __attribute__((unused)) signal,
-                             siginfo_t __attribute__((unused)) *info,
-                             os_context_t __attribute__((unused)) *context) {
+void sig_stop_for_gc_handler(int SBCL_UNUSED signal,
+                             siginfo_t SBCL_UNUSED *info,
+                             os_context_t SBCL_UNUSED *context) {
 }
 int
-handle_foreign_call_trigger (os_context_t __attribute__((unused)) *context,
-                             os_vm_address_t __attribute__((unused)) fault_address) {
+handle_foreign_call_trigger (os_context_t SBCL_UNUSED *context,
+                             os_vm_address_t SBCL_UNUSED fault_address) {
     return 0;
 }
 #include <errno.h>
@@ -1574,7 +1574,7 @@ int load_gc_crashdump(char* pathname)
                     is_code(page_table[find_page_index((void*)word)].type))) {
                 lispobj* found = search_dynamic_space((void*)word);
                 if (found) {
-                    __attribute__((unused)) page_index_t ind = find_page_index(found);
+                    SBCL_UNUSED page_index_t ind = find_page_index(found);
 #if 0
                     fprintf(stderr, "   sp[%5d] = %"OBJ_FMTX" -> %p (g%d,%s)\n",
                             wordindex, word, found,

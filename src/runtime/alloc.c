@@ -73,6 +73,7 @@ bool allocate_hardwired_spaces(bool hard_failp)
         unsigned size;
         int id;
     } preinit_spaces[] = {
+        { 0, 0, 0 },
         // x86-64 never needs read-only-space to be preallocated
 #ifndef LISP_FEATURE_X86_64
         { READ_ONLY_SPACE_START, READ_ONLY_SPACE_SIZE, READ_ONLY_CORE_SPACE_ID },
@@ -121,7 +122,7 @@ lispobj* atomic_bump_static_space_free_ptr(int nbytes)
         lispobj* new = (lispobj*)((char*)claimed_ptr + nbytes);
         // Fail if space exhausted or bogusly wrapped around
         if (new > limit || new < claimed_ptr) return 0;
-        lispobj* actual_old = __sync_val_compare_and_swap(&static_space_free_pointer,
+        lispobj* actual_old = (lispobj*)SBCL_SYNC_VAL_COMPARE_AND_SWAP(&static_space_free_pointer,
                                                           claimed_ptr, new);
         if (actual_old == claimed_ptr) return claimed_ptr;
         claimed_ptr = actual_old;
@@ -147,7 +148,7 @@ unsigned int max_alloc_point_counters;
 
 void allocation_profiler_start()
 {
-    int __attribute__((unused)) ret = mutex_acquire(&alloc_profiler_lock);
+    int SBCL_UNUSED ret = mutex_acquire(&alloc_profiler_lock);
     gc_assert(ret);
     if (!alloc_profiling && simple_vector_p(alloc_profile_data)) {
         max_alloc_point_counters = vector_len(VECTOR(alloc_profile_data))/2;
@@ -188,7 +189,7 @@ void allocation_profiler_start()
 // This is not exactly threadsafe. Don't try anything fancy.
 void allocation_profiler_stop()
 {
-    int __attribute__((unused)) ret = mutex_acquire(&alloc_profiler_lock);
+    int SBCL_UNUSED ret = mutex_acquire(&alloc_profiler_lock);
     gc_assert(ret);
     if (alloc_profiling) {
         alloc_profiling = 0;
@@ -220,7 +221,7 @@ void sync_close_regions(int block_signals, int options,
                         close_region_arg* a, int count)
 {
     sigset_t savedmask;
-    __attribute__((unused)) int result;
+    SBCL_UNUSED int result;
     if (block_signals) block_blockable_signals(&savedmask);
     if (options & LOCK_CODE_ALLOCATOR) {
         result = mutex_acquire(&code_allocator_lock);
@@ -245,7 +246,7 @@ void sync_close_regions(int block_signals, int options,
             char* freeptr = a[i].r->free_pointer;
             char* new_end =
                 (a[i].type == PAGE_TYPE_CONS) ?
-                PTR_ALIGN_DOWN(freeptr, GENCGC_PAGE_BYTES) + CONS_PAGE_USABLE_BYTES
+                (char*)PTR_ALIGN_DOWN(freeptr, GENCGC_PAGE_BYTES) + CONS_PAGE_USABLE_BYTES
                 : PTR_ALIGN_UP(freeptr, GENCGC_PAGE_BYTES);
             // fillers may not be needed. This anticipates non-zero-filed pages though.
             deposit_filler(freeptr, new_end);
@@ -273,7 +274,7 @@ void sync_close_regions(int block_signals, int options,
  * Normally this is guaranteed by pseudo-atomic, but in the interest of simplicity,
  * these are plain foreign calls without aid of a vop. */
 void close_current_thread_tlab() {
-    __attribute__((unused)) struct thread *self = get_sb_vm_thread();
+    SBCL_UNUSED struct thread *self = get_sb_vm_thread();
     /* If the compiler doesn't use the cons region, neither will alloc_list().
      * i.e. we'll never see the cons region used with PAGE_TYPE_MIXED.
      * Thus the invariants about page type correctness hold when closing */
@@ -295,7 +296,7 @@ void close_code_region() {
  * it needs to aquire the page table lock but not the code allocator lock.
  * It is also called at the start of GC to close each non-dead thread's regions,
  * in which case no locks are needed since all other lisp threads are stopped. */
-void gc_close_thread_regions(__attribute__((unused)) struct thread* th,
+void gc_close_thread_regions(SBCL_UNUSED struct thread* th,
                              int locking) {
     close_region_arg argv[] = {
 #if defined LISP_FEATURE_SB_THREAD || defined LISP_FEATURE_X86_64
@@ -367,7 +368,7 @@ lispobj alloc_code_object(unsigned total_words, unsigned boxed)
     sword_t nbytes = total_words * N_WORD_BYTES;
     /* Allocations of code are all serialized. We might also acquire
      * free_pages_lock depending on availability of space in the region */
-    __attribute__((unused)) int result = mutex_acquire(&code_allocator_lock);
+    SBCL_UNUSED int result = mutex_acquire(&code_allocator_lock);
     gc_assert(result);
     struct code *code =
         (void*)lisp_alloc(nbytes >= LARGE_OBJECT_SIZE, code_region, nbytes, PAGE_TYPE_CODE, th);
@@ -410,7 +411,7 @@ lispobj alloc_code_object(unsigned total_words, unsigned boxed)
 NO_SANITIZE_MEMORY lispobj alloc_funinstance(sword_t nbytes)
 {
     struct thread *th = get_sb_vm_thread();
-    __attribute__((unused)) int result = mutex_acquire(&code_allocator_lock);
+    SBCL_UNUSED int result = mutex_acquire(&code_allocator_lock);
     gc_assert(result);
     void* mem = lisp_alloc(0, code_region, nbytes, PAGE_TYPE_CODE, th);
     result = mutex_release(&code_allocator_lock);
@@ -543,7 +544,7 @@ void log_generation_stats(char *logfile, char *header)
 void print_generation_stats(void) { write_generation_stats(stderr); }
 
 void write_heap_exhaustion_report(FILE *file, long available, long requested,
-                             struct thread __attribute__((unused)) *thread)
+                             struct thread SBCL_UNUSED *thread)
 {
     fprintf(file,
             "Heap exhausted during %s: %ld bytes available, %ld requested.\n",
@@ -737,7 +738,7 @@ alloc_thread_struct(void* spaces, unsigned int control_stack_size) {
     th->tls_size = dynamic_values_bytes;
 #endif
 
-    __attribute((unused)) lispobj* tls = (lispobj*)th;
+    SBCL_UNUSED lispobj* tls = (lispobj*)th;
 
     th->os_address = spaces;
     th->control_stack_start = (lispobj*)spaces;

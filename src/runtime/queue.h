@@ -35,7 +35,7 @@ struct unbounded_queue {
   long tot_count; // Not used
 };
 
-static void __attribute__((unused)) gc_queue_init(struct unbounded_queue* q)
+static void SBCL_UNUSED gc_queue_init(struct unbounded_queue* q)
 {
     struct Qblock* block = (struct Qblock*)os_allocate(QBLOCK_BYTES);
     q->head_block = block;
@@ -45,7 +45,7 @@ static void __attribute__((unused)) gc_queue_init(struct unbounded_queue* q)
     block->tail = block->count = 0;
 }
 
-static void __attribute__((unused)) gc_queue_empty_recyclebin(struct unbounded_queue* q)
+static void SBCL_UNUSED gc_queue_empty_recyclebin(struct unbounded_queue* q)
 {
     gc_assert(q->head_block == q->tail_block);
     struct Qblock* block = q->recycler;
@@ -56,7 +56,7 @@ static void __attribute__((unused)) gc_queue_empty_recyclebin(struct unbounded_q
     }
     q->recycler = 0;
 }
-static void __attribute__((unused)) gc_queue_destroy(struct unbounded_queue* q)
+static void SBCL_UNUSED gc_queue_destroy(struct unbounded_queue* q)
 {
     gc_queue_empty_recyclebin(q);
     os_deallocate((void*)q->head_block, QBLOCK_BYTES);
@@ -65,7 +65,7 @@ static void __attribute__((unused)) gc_queue_destroy(struct unbounded_queue* q)
 
 // fullcgc enqueues lispobj, but immobile-space enqueues lispobj*,
 // which it will have to cast to lispobj.
-static void __attribute__((unused)) gc_worklist_enqueue(struct unbounded_queue* q, lispobj elt)
+static void SBCL_UNUSED gc_worklist_enqueue(struct unbounded_queue* q, lispobj elt)
 {
     struct Qblock* block = q->tail_block;
     if (block->count == QBLOCK_CAPACITY) {
@@ -88,7 +88,7 @@ static void __attribute__((unused)) gc_worklist_enqueue(struct unbounded_queue* 
     ++block->count;
 }
 
-static lispobj __attribute__((unused)) gc_worklist_dequeue(struct unbounded_queue* q)
+static lispobj SBCL_UNUSED gc_worklist_dequeue(struct unbounded_queue* q)
 {
     struct Qblock* block = q->head_block;
     gc_assert(block->count);
