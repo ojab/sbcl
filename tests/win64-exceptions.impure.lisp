@@ -14,6 +14,9 @@
 #-(and win32 x86-64) (invoke-restart 'run-tests::skip-file) ;; This is extremely win64-specific.
 
 (with-scratch-file (dll "dll")
+  #+msvc
+  (test-util::compile-msvc-dll "win64-exceptions.c" dll)
+  #-msvc
   (run-program "gcc" `("-shared" "-o" ,dll "win64-exceptions.c")
                :search t)
   (load-shared-object dll))

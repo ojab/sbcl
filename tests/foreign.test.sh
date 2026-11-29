@@ -15,6 +15,7 @@
 # more information.
 
 run_compiler=`pwd`/run-compiler.sh
+msvc_dll=`pwd`/../tools-for-build/msvc-dll.ps1
 primary_c_source=`pwd`/foreigntest.c
 . ./expect.sh
 . ./subr.sh
@@ -39,10 +40,18 @@ build_so() (
   if [ $# -eq 2 ]
   then
     echo building $1.so from $2
-    /bin/sh ${run_compiler} -sbcl-pic -sbcl-shared "$2" -o "$1.so"
+    if [ "${SBCL_TOOLCHAIN:-}" = msvc ]; then
+      powershell -NoProfile -ExecutionPolicy Bypass -File "$msvc_dll" -Source "$2" -Output "$1.so"
+    else
+      /bin/sh ${run_compiler} -sbcl-pic -sbcl-shared "$2" -o "$1.so"
+    fi
   else
     echo building $1.so
-    /bin/sh ${run_compiler} -sbcl-pic -sbcl-shared "$1.c" -o "$1.so"
+    if [ "${SBCL_TOOLCHAIN:-}" = msvc ]; then
+      powershell -NoProfile -ExecutionPolicy Bypass -File "$msvc_dll" -Source "$1.c" -Output "$1.so"
+    else
+      /bin/sh ${run_compiler} -sbcl-pic -sbcl-shared "$1.c" -o "$1.so"
+    fi
   fi
 )
 

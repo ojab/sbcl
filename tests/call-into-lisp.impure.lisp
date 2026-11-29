@@ -58,6 +58,23 @@
   ;; using only a static Lisp symbol, two non-pointers, and a pinned function.
   (with-pinned-objects (#'monkeybiz)
     (try-call-into-lisp
+     #+msvc
+     `((sub ,rsp-tn 56)
+       (mov ,rax-tn ,(get-lisp-obj-address T))
+       (mov :qword ,(ea 48 rsp-tn) ,rax-tn)
+       (mov :qword ,(ea 40 rsp-tn) ,(fixnumize 311))
+       (mov :qword ,(ea 32 rsp-tn) ,(get-lisp-obj-address #\A))
+       (mov ,rcx-tn ,(get-lisp-obj-address #'monkeybiz))
+       (lea ,rdx-tn ,(ea 32 rsp-tn))
+       (mov ,r8-tn :ARGC)
+       (mov ,rax-tn ,(sap-int
+                      (alien-value-sap
+                       (extern-alien "call_into_lisp"
+                                     (function long long long long)))))
+       (call ,rax-tn)
+       (add ,rsp-tn 56)
+       (ret))
+     #-msvc
      ;; Making room for 3 args aligns the stack to a 16-byte boundary
      ;; presuming it was at CALL to me. Darwin requires the alignment, others don't care.
      `((sub ,rsp-tn 24)

@@ -839,17 +839,19 @@
           (sb-alien:slot s 'unaligned) 400)
     (assert (= (sum-unaligned-second s) 1405))))
 
-(sb-alien:define-alien-type struct-empty
-  (sb-alien:struct nil))
+#-msvc
+(progn
+  (sb-alien:define-alien-type struct-empty
+    (sb-alien:struct nil))
 
-(sb-alien:define-alien-routine ("check_empty_struct" check-empty-struct)
-    (sb-alien:signed 32)
-  (s struct-empty)
-  (val (sb-alien:signed 32)))
+  (sb-alien:define-alien-routine ("check_empty_struct" check-empty-struct)
+      (sb-alien:signed 32)
+    (s struct-empty)
+    (val (sb-alien:signed 32)))
 
-(with-test (:name :empty-struct-consumes-no-registers)
-  (sb-alien:with-alien ((s struct-empty))
-    (assert (= (check-empty-struct s 21) 42))))
+  (with-test (:name :empty-struct-consumes-no-registers)
+    (sb-alien:with-alien ((s struct-empty))
+      (assert (= (check-empty-struct s 21) 42)))))
 
 (sb-alien:define-alien-type struct-mem-first
   (sb-alien:struct nil

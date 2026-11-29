@@ -100,6 +100,7 @@
 
 (setenv "SBCL_MACHINE_TYPE" (machine-type))
 (setenv "SBCL_SOFTWARE_TYPE" (software-type))
+#+msvc (setenv "SBCL_TOOLCHAIN" "msvc")
 
 
 ;;; Type tools
@@ -1155,6 +1156,17 @@
    (compile nil
             `(lambda () (sb-kernel:%make-funcallable-instance ,n)))))
 
+(defun compile-msvc-dll (file so-name)
+  (let ((process (sb-ext:run-program
+                  "powershell"
+                  (list "-NoProfile" "-ExecutionPolicy" "Bypass"
+                        "-File" "../tools-for-build/msvc-dll.ps1"
+                        "-Source" file "-Output" so-name)
+                  :search t :output t :error t)))
+    (unless (zerop (process-exit-code process))
+      (error "MSVC DLL build failed with exit code ~D"
+             (process-exit-code process)))))
+
 (defun compile-so (file so-name)
   (if (probe-file so-name)
       ;; Assume the test automator built this for us
@@ -1163,7 +1175,9 @@
       ;; the '.so' if it gets changed, and assume that it's OK to
       ;; delete a mapped file (which it is for *nix).
       (with-scratch-file (solib (or #+win32 "dll" "so"))
-        #+win32
+        #+msvc
+        (compile-msvc-dll file solib)
+        #+(and win32 (not msvc))
         (sb-ext:run-program (or #+arm64 "clang" "gcc")
                             `("-shared" "-o" ,solib ,file)
                             :search t)

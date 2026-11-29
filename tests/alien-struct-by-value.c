@@ -435,6 +435,7 @@ double nest_di_sum(struct nest_di s) { return s.inner.d + (double)s.inner.i; }
  * whether the buffer arg is present.
  */
 struct three_u64 { unsigned long long a, b, c; };
+#ifndef _MSC_VER
 struct three_u64 three_u64_from_u128(__uint128_t x) {
   struct three_u64 s;
   s.a = (unsigned long long) x;
@@ -442,10 +443,18 @@ struct three_u64 three_u64_from_u128(__uint128_t x) {
   s.c = s.a ^ s.b;
   return s;
 }
+#endif
 
 #include <stdint.h>
 
-typedef struct __attribute__((packed)) {
+#ifdef _MSC_VER
+#pragma pack(push, 1)
+#define PACKED_STRUCT
+#else
+#define PACKED_STRUCT __attribute__((packed))
+#endif
+
+typedef struct PACKED_STRUCT {
     uint8_t  a;
     uint16_t b;
 } Struct3B;
@@ -454,7 +463,7 @@ uint32_t sum_struct_3b(Struct3B s) {
     return (uint32_t)s.a + (uint32_t)s.b;
 }
 
-typedef struct __attribute__((packed)) {
+typedef struct PACKED_STRUCT {
     uint64_t first;
     uint8_t  tag;
     uint16_t unaligned;
@@ -464,14 +473,16 @@ uint64_t sum_unaligned_second(StructUnalignedSecond s) {
     return s.first + s.tag + s.unaligned;
 }
 
+#ifndef _MSC_VER
 typedef struct {} StructEmpty;
 
 int32_t check_empty_struct(StructEmpty s, int32_t val) {
     (void)s;
     return val * 2;
 }
+#endif
 
-typedef struct __attribute__((packed)) {
+typedef struct PACKED_STRUCT {
     uint8_t  pad;
     uint16_t unaligned;
     uint64_t b;
@@ -481,6 +492,12 @@ uint64_t sum_mem_first(StructMemFirst s) {
     return (uint64_t)s.pad + (uint64_t)s.unaligned + s.b;
 }
 
+#ifdef _MSC_VER
+#pragma pack(pop)
+#endif
+#undef PACKED_STRUCT
+
+#ifndef _MSC_VER
 typedef struct {
     unsigned __int128 val;
 } StructInt128;
@@ -490,3 +507,4 @@ StructInt128 make_int128(uint64_t low, uint64_t high) {
     s.val = ((unsigned __int128)high << 64) | low;
     return s;
 }
+#endif

@@ -544,6 +544,9 @@
 
 (with-test (:name :thread-alloca)
   (unless (probe-file "alloca.so")
+    #+msvc
+    (test-util::compile-msvc-dll "alloca.c" "alloca.so")
+    #-msvc
     (sb-ext:run-program "sh"
                         '("run-compiler.sh" "-sbcl-pic" "-sbcl-shared"
                           "alloca.c" "-o" "alloca.so")

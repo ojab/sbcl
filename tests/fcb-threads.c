@@ -3,6 +3,9 @@
  * for the platform */
 
 #ifdef _WIN32
+# ifdef _MSC_VER
+#  include <windows.h>
+# endif
 # include <handleapi.h>
 # include <process.h>
 # include <processthreadsapi.h>
@@ -20,10 +23,14 @@ char *salutations[8] = {
     "Hello", "Hi there!", "Hey", "Hi!", "Ahoy there", "What's up!", "Hola",
     "That's a winner"
 };
+#ifdef _MSC_VER
+volatile LONG sharedvar;
+#else
 int sharedvar;
+#endif
 
 #ifdef _WIN32
-__stdcall unsigned int perftest_thread(LPVOID void_arg)
+unsigned int __stdcall perftest_thread(LPVOID void_arg)
 #else
 void* perftest_thread(void* void_arg)
 #endif
@@ -66,7 +73,11 @@ doThatThing(void* void_arg)
     int i;
     // fprintf(stderr, "enter doThatThing %p\n", void_arg); fflush(stderr);
     for(i=0; i<arg->n_calls; ++i) {
+#ifdef _MSC_VER
+        int index = InterlockedExchangeAdd(&sharedvar, 1);
+#else
         int index = __sync_fetch_and_add(&sharedvar,1);
+#endif
         char *salutation = salutations[index % 8];
         int answer = lispfun(salutation, arg->index + i);
         if (answer != (arg->index + i) * strlen(salutation)) thread_result = 0;

@@ -25,7 +25,8 @@
              output))
     output))
 (defun cc (&rest arguments)
-  (apply #'run #+unix "./run-compiler.sh" #+win32 (or #+arm64 "clang" "gcc") arguments))
+  (apply #'run #+unix "./run-compiler.sh"
+         #+msvc "cl" #+(and win32 (not msvc)) (or #+arm64 "clang" "gcc") arguments))
 
 (defvar *required-alignment*
   (or #+arm 8
@@ -44,6 +45,9 @@
 (defvar *soname*  (scratch-file-name (or #+win32 "dll" "so")))
 
 (progn
+  #+msvc
+  (cc "/nologo" (format nil "/Fe~A" *exename*) "stack-alignment-offset.c")
+  #-msvc
   (cc #+unix "-sbcl-pic" "-o" *exename* "stack-alignment-offset.c")
 
   (defparameter *good-offset*
@@ -53,7 +57,8 @@
   ;; Build the tool again, this time as a shared object, and load it
 
   #+unix  (cc "-sbcl-shared" "-sbcl-pic" "-o" *soname* "stack-alignment-offset.c")
-  #+win32 (cc "-shared" "-o" *soname* "stack-alignment-offset.c")
+  #+msvc  (test-util::compile-msvc-dll "stack-alignment-offset.c" *soname*)
+  #+(and win32 (not msvc)) (cc "-shared" "-o" *soname* "stack-alignment-offset.c")
 
   (load-shared-object *soname*)
 
