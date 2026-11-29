@@ -19,6 +19,8 @@ crate-type = ["staticlib"]
 unexpected_cfgs = { level = "warn", check-cfg = [
     "cfg(lisp_feature_generational)",
     "cfg(lisp_feature_sb_safepoint)",
+    "cfg(lisp_feature_little_endian)",
+    "cfg(has_character_strings)",
 ] }
 
 # No unwinding may ever cross into the C runtime, and a no_std build

@@ -17,6 +17,7 @@ mod genesis {
 }
 
 mod hopscotch;
+mod hopscotch_objhash;
 mod math;
 mod murmur_hash;
 mod support;

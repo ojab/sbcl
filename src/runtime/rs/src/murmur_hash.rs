@@ -9,8 +9,6 @@
 //    produced there).
 //  - The key may be unaligned (hopscotch.c hashes payload pointers).
 
-use core::ffi::c_void;
-
 const C1: u32 = 0xcc9e_2d51;
 const C2: u32 = 0x1b87_3593;
 
@@ -21,8 +19,11 @@ fn scramble(mut k1: u32) -> u32 {
     k1.wrapping_mul(C2)
 }
 
-/// Safe core of gpr_murmur_hash3.
-fn murmur_hash3(bytes: &[u8], seed: u32) -> u32 {
+/// MurmurHash3 x86_32 over KEY, with the given SEED.  This is the body
+/// of the C file's gpr_murmur_hash3 (see murmur_hash.h); the C fallback
+/// for hopscotch-objhash.c still calls that name, but nothing outside
+/// this crate calls it any more, so it takes a slice.
+pub(crate) fn murmur_hash3(bytes: &[u8], seed: u32) -> u32 {
     let mut h1 = seed;
 
     // body
@@ -50,28 +51,6 @@ fn murmur_hash3(bytes: &[u8], seed: u32) -> u32 {
     // finalization
     h1 ^= bytes.len() as u32;
     murmur3_fmix32(h1)
-}
-
-/// Compute the hash of KEY (LEN bytes) with the given SEED.
-/// (see murmur_hash.h)
-///
-/// # Safety
-///
-/// KEY must point to LEN readable bytes.  It may be unaligned, and
-/// may be null if LEN is 0 (the pointer is not touched in that case).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpr_murmur_hash3(key: *const c_void, len: usize, seed: u32) -> u32 {
-    // Caller contract: LEN readable bytes at KEY.
-    debug_assert!(len == 0 || !key.is_null(), "key must be non-null when len > 0");
-    debug_assert!(len <= isize::MAX as usize, "len must fit in a pointer offset");
-    if len == 0 {
-        return murmur_hash3(&[], seed);
-    }
-    // SAFETY: the C caller guarantees KEY is valid for LEN bytes, and
-    // LEN /= 0 implies KEY is non-null here.  As a *const u8 slice it
-    // needs no particular alignment.
-    let bytes = unsafe { core::slice::from_raw_parts(key as *const u8, len) };
-    murmur_hash3(bytes, seed)
 }
 
 #[unsafe(no_mangle)]
@@ -145,17 +124,6 @@ mod tests {
         let mut buf = [0u8; 4];
         buf[1..4].copy_from_slice(b"foo");
         assert_eq!(hash(&buf[1..4], 0), 0xf6a5_c420);
-    }
-
-    #[test]
-    fn ffi_entry() {
-        // The only unsafe in the tests: calling the extern wrapper.
-        let buf = *b"foo";
-        let h = unsafe { gpr_murmur_hash3(buf.as_ptr() as *const c_void, 3, 0) };
-        assert_eq!(h, 0xf6a5_c420);
-        // LEN 0 must not touch the pointer at all.
-        let h = unsafe { gpr_murmur_hash3(core::ptr::null(), 0, 42) };
-        assert_eq!(h, 0x087f_cd5c);
     }
 
     #[test]

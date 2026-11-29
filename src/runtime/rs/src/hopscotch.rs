@@ -15,6 +15,7 @@ use core::ffi::{c_char, c_void};
 use core::ptr::{null_mut, write_bytes};
 
 use crate::genesis::{GENCGC_CARD_SHIFT, N_LOWTAG_BITS};
+use crate::hopscotch_objhash::{sxhash_simple_string_key, vector_eql, vector_sxhash};
 use crate::support::{WORD_SHIFT, gc_assert};
 
 unsafe extern "C" {
@@ -27,10 +28,6 @@ unsafe extern "C" {
     fn calloc(nmemb: usize, size: usize) -> *mut u8;
     #[cfg(lisp_feature_sb_safepoint)]
     fn free(ptr: *mut u8);
-    // hopscotch-objhash.c
-    fn vector_eql(arg1: usize, arg2: usize) -> i32;
-    fn sxhash_simple_string_key(key: usize) -> u32;
-    fn vector_sxhash(arg: usize) -> u32;
 }
 
 #[repr(C)]
@@ -336,7 +333,7 @@ value_getter!(get_val8);
 /// itself is exactly the MurmurHash3 fmix32 finalizer.  Internal:
 /// only used as the "mix" hash hook, and it needs the uword_t
 /// signature that murmur3_fmix32 lacks.
-extern "C" fn hmix(key: usize) -> u32 {
+pub(crate) extern "C" fn hmix(key: usize) -> u32 {
     crate::murmur_hash::murmur3_fmix32((key >> N_LOWTAG_BITS) as u32)
 }
 

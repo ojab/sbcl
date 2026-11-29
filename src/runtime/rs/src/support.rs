@@ -1,10 +1,13 @@
 //! Helpers shared by the ported modules.
 //!
 //! These exist because the same few C idioms recur in every ported
-//! file: asserting with `lose()`, plus the word size and the allocator
-//! symbols the unit tests stub out.
+//! file: asserting with `lose()`, finding a widetag in a header word,
+//! and decoding fixnums.  Keeping one definition means one place to
+//! get the endian/tagging logic right.
 
 #![allow(dead_code)] // not every module uses every helper
+
+use crate::genesis::{N_FIXNUM_TAG_BITS, WIDETAG_MASK};
 
 pub const N_WORD_BYTES: usize = core::mem::size_of::<usize>();
 /// log2(N_WORD_BYTES): shift amount for word-indexed access.
@@ -41,12 +44,58 @@ pub fn gc_assert(cond: bool, msg: &'static [u8]) {
     }
 }
 
+/// The widetag stored in an object header.  OBJ must point at the
+/// header word; on big-endian targets the widetag is its last byte.
+///
+/// # Safety
+///
+/// OBJ must point to a readable object header.
+pub unsafe fn widetag_of(obj: *const u8) -> u32 {
+    #[cfg(lisp_feature_little_endian)]
+    // SAFETY: per the contract.
+    unsafe {
+        *obj as u32
+    }
+    #[cfg(not(lisp_feature_little_endian))]
+    // SAFETY: as above.
+    unsafe {
+        (*obj.add(N_WORD_BYTES - 1)) as u32
+    }
+}
+
+/// The widetag of a header word that has already been loaded.
+pub fn header_widetag(header: usize) -> u32 {
+    (header & WIDETAG_MASK as usize) as u32
+}
+
+/// True if OBJ (a lispobj) is a fixnum.
+pub fn fixnump(obj: usize) -> bool {
+    obj & ((1 << N_FIXNUM_TAG_BITS) - 1) == 0
+}
+
+/// The value of a tagged fixnum.
+pub fn fixnum_value(obj: usize) -> isize {
+    (obj as isize) >> N_FIXNUM_TAG_BITS
+}
+
+/// The value of a fixnum stored in the length word of a vector.
+///
+/// # Safety
+///
+/// P must point at a readable fixnum word.
+pub unsafe fn fixnum_at(p: *const usize) -> isize {
+    // SAFETY: per the contract.
+    unsafe { fixnum_value(*p) }
+}
 
 /// Stand-ins for the C runtime symbols, so that `cargo test` can link
 /// the modules standalone.  Only the symbols actually referenced by
 /// the unit tests are provided.
 #[cfg(test)]
 pub mod test_stubs {
+    use super::N_WORD_BYTES;
+    use crate::genesis::N_FIXNUM_TAG_BITS;
+
     /// A bump allocator out of a static arena.  The table allocator
     /// keeps freed blocks around to hand them out again, so a real
     /// allocator would look like a leak (and Miri reports leaks);
@@ -82,17 +131,15 @@ pub mod test_stubs {
     #[unsafe(no_mangle)]
     pub static os_reported_page_size: i32 = 4096;
 
-    // The C objhash hooks, replaced by Rust only in a later commit.
-    #[unsafe(no_mangle)]
-    pub extern "C" fn vector_eql(_a: usize, _b: usize) -> i32 {
-        0
+    /// Per-widetag size function that assumes a byte-sized payload,
+    /// which fits the fake objects the unit tests build.
+    unsafe extern "C" fn test_size(obj: *mut usize) -> isize {
+        // SAFETY: OBJ points at a fake object with a fixnum length.
+        let len = unsafe { (*obj.add(1) as isize) >> N_FIXNUM_TAG_BITS } as usize;
+        (2 + len.div_ceil(N_WORD_BYTES)) as isize
     }
+
     #[unsafe(no_mangle)]
-    pub extern "C" fn sxhash_simple_string_key(_key: usize) -> u32 {
-        0
-    }
-    #[unsafe(no_mangle)]
-    pub extern "C" fn vector_sxhash(_arg: usize) -> u32 {
-        0
-    }
+    pub static sizetab: [Option<unsafe extern "C" fn(*mut usize) -> isize>; 256] =
+        [Some(test_size); 256];
 }

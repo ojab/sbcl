@@ -42,15 +42,35 @@ fn main() {
     });
 
     let mut out = String::new();
-    for name in ["N_LOWTAG_BITS", "GENCGC_CARD_SHIFT"] {
+    for name in [
+        "N_LOWTAG_BITS",
+        "GENCGC_CARD_SHIFT",
+        "N_FIXNUM_TAG_BITS",
+        "WIDETAG_MASK",
+        "COMPLEX_DOUBLE_FLOAT_WIDETAG",
+        "SIMPLE_ARRAY_WIDETAG",
+        "SIMPLE_BASE_STRING_WIDETAG",
+    ] {
         let val = find_define(&text, name)
             .unwrap_or_else(|| panic!("{} not found in {}", name, HEADER));
         out.push_str(&format!("pub const {}: u32 = {};\n", name, val));
     }
+    // Present only in builds with full Unicode support.
+    if let Some(val) = find_define(&text, "SIMPLE_CHARACTER_STRING_WIDETAG") {
+        out.push_str(&format!(
+            "pub const SIMPLE_CHARACTER_STRING_WIDETAG: u32 = {};\n",
+            val
+        ));
+        println!("cargo:rustc-cfg=has_character_strings");
+    }
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("genesis.rs"), out)
         .unwrap();
 
-    for feature in ["LISP_FEATURE_GENERATIONAL", "LISP_FEATURE_SB_SAFEPOINT"] {
+    for feature in [
+        "LISP_FEATURE_GENERATIONAL",
+        "LISP_FEATURE_SB_SAFEPOINT",
+        "LISP_FEATURE_LITTLE_ENDIAN",
+    ] {
         if has_feature(&text, feature) {
             println!("cargo:rustc-cfg={}", feature.to_lowercase());
         }
