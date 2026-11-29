@@ -45,8 +45,6 @@ int hopscotch_delete(struct hopscotch_table*,uword_t);
 void hopscotch_reset(struct hopscotch_table*);
 void hopscotch_log_stats(struct hopscotch_table*,char*);
 
-uint32_t hopscotch_hmix(uword_t);
-
 /* Lisp-object-aware hashing and comparison, provided by
  * hopscotch-objhash.c, usable as the 'hash' and 'compare' hooks
  * in struct hopscotch_table. */

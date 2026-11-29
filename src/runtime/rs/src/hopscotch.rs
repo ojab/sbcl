@@ -333,9 +333,10 @@ value_getter!(get_val8);
 // Hashing.
 
 /// The right shift by N_LOWTAG_BITS is specific to SBCL; the mixing
-/// itself is exactly the MurmurHash3 fmix32 finalizer.
-#[unsafe(no_mangle)]
-pub extern "C" fn hopscotch_hmix(key: usize) -> u32 {
+/// itself is exactly the MurmurHash3 fmix32 finalizer.  Internal:
+/// only used as the "mix" hash hook, and it needs the uword_t
+/// signature that murmur3_fmix32 lacks.
+extern "C" fn hmix(key: usize) -> u32 {
     crate::murmur_hash::murmur3_fmix32((key >> N_LOWTAG_BITS) as u32)
 }
 
@@ -446,7 +447,7 @@ pub unsafe extern "C" fn hopscotch_create(
         }
         HOPSCOTCH_HASH_FUN_MIX => {
             ht.compare = None;
-            ht.hash = Some(hopscotch_hmix);
+            ht.hash = Some(hmix);
         }
         HOPSCOTCH_STRING_HASH => {
             ht.compare = Some(vector_eql);
@@ -553,7 +554,7 @@ fn resize_up(ht: &mut HopscotchTable) {
         }
         // Maybe change the hash function if it's the dumb one.
         if copy.hop_range > 16 && copy.hash.is_none() {
-            copy.hash = Some(hopscotch_hmix);
+            copy.hash = Some(hmix);
         }
         copy.rehashing = 1; // causes insert() to return 0 on failure
         i = old_max_index;

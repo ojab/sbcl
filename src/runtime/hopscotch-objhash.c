@@ -71,8 +71,9 @@ uint32_t vector_sxhash(uword_t arg)
                             (nwords-1) * N_WORD_BYTES,  // exclude header word
                             // Ignore vector header data bits except for the widetag
                             widetag >= SIMPLE_ARRAY_WIDETAG
-                              ? hopscotch_hmix(widetag)
-                              : hopscotch_hmix(header & 0xFFFFFFFF));
+                              ? murmur3_fmix32(widetag >> N_LOWTAG_BITS)
+                              : murmur3_fmix32((header & 0xFFFFFFFF)
+                                               >> N_LOWTAG_BITS));
 }
 
 /* Compare vectors elementwise for EQLness.

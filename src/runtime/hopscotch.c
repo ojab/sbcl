@@ -55,8 +55,10 @@ static inline uint32_t hash(tableptr ht, lispobj x) {
 }
 
 /// The right shift by N_LOWTAG_BITS is specific to SBCL; the mixing
-/// itself is exactly the MurmurHash3 fmix32 finalizer.
-uint32_t hopscotch_hmix(uword_t key)
+/// itself is exactly the MurmurHash3 fmix32 finalizer.  Internal:
+/// only used as the "mix" hash hook, and it needs the uword_t
+/// signature that murmur3_fmix32 lacks.
+static uint32_t hopscotch_hmix(uword_t key)
 {
   return murmur3_fmix32((uint32_t)(key >> N_LOWTAG_BITS));
 }
