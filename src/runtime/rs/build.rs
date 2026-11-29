@@ -70,6 +70,9 @@ fn main() {
         "LISP_FEATURE_GENERATIONAL",
         "LISP_FEATURE_SB_SAFEPOINT",
         "LISP_FEATURE_LITTLE_ENDIAN",
+        "LISP_FEATURE_LINUX",
+        "LISP_FEATURE_BSD",
+        "LISP_FEATURE_WIN32",
     ] {
         if has_feature(&text, feature) {
             println!("cargo:rustc-cfg={}", feature.to_lowercase());

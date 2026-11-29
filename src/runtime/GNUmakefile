@@ -116,6 +116,10 @@ else
 endif
 RUST_OBJ = rs/target/$(RUST_PROFILE_DIR)/sbcl_rust_runtime.o
 RUST_PORTED_SRC = murmur_hash.c math.c hopscotch.c hopscotch-objhash.c
+ifndef LISP_FEATURE_WIN32
+# time.c's win32 variant is not ported.
+RUST_PORTED_SRC += time.c
+endif
 ifeq ($(USE_RUST_RUNTIME),yes)
 C_SRC := $(filter-out $(RUST_PORTED_SRC),$(C_SRC))
 RUST_OBJS = $(RUST_OBJ)

@@ -9,11 +9,6 @@
 
 #![no_std]
 
-// The vendored libc crate is a dependency from this commit on; nothing
-// uses it until the first port that calls into libc, so name it here to
-// keep cargo from reporting an unused dependency.
-use libc as _;
-
 /// Constants and feature flags extracted from genesis/sbcl.h by
 /// build.rs.
 mod genesis {
@@ -26,6 +21,10 @@ mod hopscotch_objhash;
 mod math;
 mod murmur_hash;
 mod support;
+// time.c's win32 variant is not ported; see GNUmakefile, which keys
+// the C_SRC filtering off the same feature.
+#[cfg(not(lisp_feature_win32))]
+mod time;
 
 // Available to #[cfg(test)] code only (the test harness links std
 // anyway); the shipped library remains no_std.
