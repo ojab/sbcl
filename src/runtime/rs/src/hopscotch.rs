@@ -336,13 +336,7 @@ value_getter!(get_val8);
 /// itself is exactly the MurmurHash3 fmix32 finalizer.
 #[unsafe(no_mangle)]
 pub extern "C" fn hopscotch_hmix(key: usize) -> u32 {
-    let mut h = (key >> N_LOWTAG_BITS) as u32;
-    h ^= h >> 16;
-    h = h.wrapping_mul(0x85eb_ca6b);
-    h ^= h >> 13;
-    h = h.wrapping_mul(0xc2b2_ae35);
-    h ^= h >> 16;
-    h
+    crate::murmur_hash::murmur3_fmix32((key >> N_LOWTAG_BITS) as u32)
 }
 
 /// By default, XOR values based on the page number and the relative

@@ -19,6 +19,7 @@
 #include "os.h"
 #include "gc.h" // for sizetab[] and os_allocate()
 #include "hopscotch.h"
+#include "murmur_hash.h"
 #include <stdint.h>
 #include <stdio.h>
 #ifdef LISP_FEATURE_WIN32
@@ -53,19 +54,11 @@ static inline uint32_t hash(tableptr ht, lispobj x) {
 #endif
 }
 
-/// From https://github.com/google/cityhash/blob/master/src/city.cc
-/// which attributes it in turn to
-/// https://github.com/PeterScott/murmur3/blob/master/murmur3.c
-/// The right shift by N_LOWTAG_BITS is specific to SBCL.
+/// The right shift by N_LOWTAG_BITS is specific to SBCL; the mixing
+/// itself is exactly the MurmurHash3 fmix32 finalizer.
 uint32_t hopscotch_hmix(uword_t key)
 {
-  uint32_t h = key >> N_LOWTAG_BITS;
-  h ^= h >> 16;
-  h *= 0x85ebca6b;
-  h ^= h >> 13;
-  h *= 0xc2b2ae35;
-  h ^= h >> 16;
-  return h;
+  return murmur3_fmix32((uint32_t)(key >> N_LOWTAG_BITS));
 }
 
 /// Set a single bit in the hop mask for logical cell at 'index'
