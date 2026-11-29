@@ -47,6 +47,9 @@ fn main() {
         "GENCGC_CARD_SHIFT",
         "N_FIXNUM_TAG_BITS",
         "WIDETAG_MASK",
+        "N_WIDETAG_BITS",
+        "OTHER_POINTER_LOWTAG",
+        "BIGNUM_WIDETAG",
         "COMPLEX_DOUBLE_FLOAT_WIDETAG",
         "SIMPLE_ARRAY_WIDETAG",
         "SIMPLE_BASE_STRING_WIDETAG",
@@ -73,6 +76,7 @@ fn main() {
         "LISP_FEATURE_LINUX",
         "LISP_FEATURE_BSD",
         "LISP_FEATURE_WIN32",
+        "LISP_FEATURE_LITTLE_ENDIAN",
     ] {
         if has_feature(&text, feature) {
             println!("cargo:rustc-cfg={}", feature.to_lowercase());
