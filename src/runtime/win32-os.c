@@ -1216,9 +1216,15 @@ veh(EXCEPTION_POINTERS *ep)
         (rip >= READ_ONLY_SPACE_START && rip < READ_ONLY_SPACE_END) ||
         immobile_space_p(rip) ||
         (rip >= STATIC_SPACE_START && rip < (uword_t)static_space_free_pointer);
+    /* A floating-point exception raised inside foreign code is not
+     * necessarily covered by a frame-based handler, so handle those here
+     * too instead of letting the process die. */
+    BOOL flt_exception =
+        code >= EXCEPTION_FLT_DENORMAL_OPERAND && code <= EXCEPTION_FLT_UNDERFLOW;
 
     if (code == EXCEPTION_ACCESS_VIOLATION ||
         code == STATUS_HEAP_CORRUPTION ||
+        flt_exception ||
         from_lisp)
         disp = handle_exception_ex(ep->ExceptionRecord, 0, ep->ContextRecord,
                                    // continue search on unhandled memory faults

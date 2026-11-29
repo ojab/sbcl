@@ -22,6 +22,9 @@
   (dividend int)
   (divisor int))
 
+(define-alien-routine ("log" libm-log) double-float
+  (number double-float))
+
 (define-alien-routine "raise_exception" void
   (code int))
 
@@ -43,6 +46,20 @@
     (assert (null result))
     (assert (string= (princ-to-string error)
                      "EXCEPTION_INT_DIVIDE_BY_ZERO"))))
+
+;;; A floating-point exception raised inside a foreign function must be
+;;; reported as a Lisp arithmetic condition. It used to bypass the exception
+;;; handler and terminate the process when the faulting instruction was in a
+;;; library function such as log().
+(with-test (:name :fp-exception-in-foreign-call)
+  (let ((saved (sb-int:get-floating-point-modes)))
+    (unwind-protect
+         (progn
+           (sb-int:set-floating-point-modes
+            :traps (union '(:divide-by-zero) (getf saved :traps)))
+           (let ((zero 0d0))
+             (assert-error (libm-log zero) division-by-zero)))
+      (apply #'sb-int:set-floating-point-modes saved))))
 
 (with-test (:name :raise-exception)
   (let ((e (nth-value 1 (ignore-errors (raise-exception 42)))))
