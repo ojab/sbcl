@@ -14,6 +14,13 @@ publish = false
 [lib]
 crate-type = ["staticlib"]
 
+# Custom cfgs emitted by build.rs from genesis/sbcl.h
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    "cfg(lisp_feature_generational)",
+    "cfg(lisp_feature_sb_safepoint)",
+] }
+
 # No unwinding may ever cross into the C runtime, and a no_std build
 # cannot unwind at all, so every profile that produces the library
 # aborts on panic.  (cargo ignores this for the test profile, which

@@ -1,0 +1,58 @@
+//! Extract the few build-generated constants and feature flags that
+//! the Rust runtime code needs from genesis/sbcl.h (produced by the
+//! SBCL build's genesis step, present by the time the runtime is
+//! compiled).  This is deliberately a minimal line parser, not a C
+//! preprocessor.
+
+use std::env;
+use std::fs;
+use std::path::Path;
+
+const HEADER: &str = "../genesis/sbcl.h";
+
+fn find_define(text: &str, name: &str) -> Option<u64> {
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        if it.next() == Some("#define") && it.next() == Some(name) {
+            let tok = it.next()?; // e.g. "10" or "0x4"; comments follow
+            let tok = tok.trim_end_matches(['/', '*']);
+            return if let Some(hex) = tok.strip_prefix("0x") {
+                u64::from_str_radix(hex, 16).ok()
+            } else {
+                tok.parse().ok()
+            };
+        }
+    }
+    None
+}
+
+fn has_feature(text: &str, name: &str) -> bool {
+    text.lines()
+        .any(|l| l.split_whitespace().collect::<Vec<_>>() == ["#define", name])
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed={}", HEADER);
+    let text = fs::read_to_string(HEADER).unwrap_or_else(|e| {
+        panic!(
+            "cannot read {} ({}); the SBCL genesis step must run \
+             before building the Rust runtime",
+            HEADER, e
+        )
+    });
+
+    let mut out = String::new();
+    for name in ["N_LOWTAG_BITS", "GENCGC_CARD_SHIFT"] {
+        let val = find_define(&text, name)
+            .unwrap_or_else(|| panic!("{} not found in {}", name, HEADER));
+        out.push_str(&format!("pub const {}: u32 = {};\n", name, val));
+    }
+    fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("genesis.rs"), out)
+        .unwrap();
+
+    for feature in ["LISP_FEATURE_GENERATIONAL", "LISP_FEATURE_SB_SAFEPOINT"] {
+        if has_feature(&text, feature) {
+            println!("cargo:rustc-cfg={}", feature.to_lowercase());
+        }
+    }
+}

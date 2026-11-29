@@ -72,7 +72,8 @@ endif
 
 COMMON_SRC = alloc.c arena.c backtrace.c breakpoint.c coalesce.c	\
 	coreparse.c dynbind.c funcall.c gc-common.c globals.c		\
-	hopscotch.c interr.c interrupt.c largefile.c main.c		\
+	hopscotch.c hopscotch-objhash.c interr.c interrupt.c	\
+	largefile.c main.c				\
 	math.c monitor.c murmur_hash.c os-common.c parse.c              \
 	print.c time.c                                                  \
 	regnames.c runtime.c safepoint.c save.c                         \
@@ -114,7 +115,7 @@ else
   RUST_WHOLE_ARCHIVE_END = -Wl,--no-whole-archive
 endif
 RUST_OBJ = rs/target/$(RUST_PROFILE_DIR)/sbcl_rust_runtime.o
-RUST_PORTED_SRC = murmur_hash.c math.c
+RUST_PORTED_SRC = murmur_hash.c math.c hopscotch.c
 ifeq ($(USE_RUST_RUNTIME),yes)
 C_SRC := $(filter-out $(RUST_PORTED_SRC),$(C_SRC))
 RUST_OBJS = $(RUST_OBJ)

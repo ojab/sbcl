@@ -9,6 +9,14 @@
 
 #![no_std]
 
+/// Constants and feature flags extracted from genesis/sbcl.h by
+/// build.rs.
+mod genesis {
+    #![allow(dead_code)] // not every module needs every constant
+    include!(concat!(env!("OUT_DIR"), "/genesis.rs"));
+}
+
+mod hopscotch;
 mod math;
 mod murmur_hash;
 mod support;
