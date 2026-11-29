@@ -36,8 +36,15 @@ fi
 # the cross compiler; that doesn't matter.)
 echo //building runtime system and symbol table file
 
-$GNUMAKE -C src/runtime clean
-$GNUMAKE $SBCL_MAKE_JOBS -C src/runtime all
+if [ "$SBCL_TOOLCHAIN" = msvc ]; then
+    msvc_bin=`dirname "$(command -v cl)"`
+    PATH="$msvc_bin:$PATH"
+    export PATH
+    (cd src/runtime && nmake -f Makefile-msvc clean && nmake -f Makefile-msvc all)
+else
+    $GNUMAKE -C src/runtime clean
+    $GNUMAKE $SBCL_MAKE_JOBS -C src/runtime all
+fi
 
 # Use a little C program to grab stuff from the C header files and
 # smash it into Lisp source code.
@@ -47,6 +54,9 @@ then
     ( cd tools-for-build; $CC -I../src/runtime -ldl -o grovel-headers grovel-headers.c)
     . ./tools-for-build/android_run.sh
     android_run tools-for-build/grovel-headers > output/stuff-groveled-from-headers.lisp
+elif [ "$SBCL_TOOLCHAIN" = msvc ]; then
+    ( cd tools-for-build && nmake -f Makefile-msvc grovel-headers.exe )
+    tools-for-build/grovel-headers > output/stuff-groveled-from-headers.lisp
 else
     ( cd tools-for-build; $GNUMAKE -I../src/runtime grovel-headers )
     tools-for-build/grovel-headers > output/stuff-groveled-from-headers.lisp

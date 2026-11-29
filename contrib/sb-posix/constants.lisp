@@ -344,7 +344,7 @@
               (time-t ctime "time_t" "st_ctime")))
  #+(and win32 ucrt)
  (:structure alien-stat
-             ("struct __stat64"
+             (#+msvc "struct _stat64" #-msvc "struct __stat64"
               (dev-t dev "_dev_t" "st_dev")
               (ino-t ino "_ino_t" "st_ino")
               (mode-t mode "mode_t" "st_mode")

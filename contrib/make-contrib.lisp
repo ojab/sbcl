@@ -1,4 +1,10 @@
 (setf (sb-ext:readtable-base-char-preference *readtable*) :both)
+#+msvc
+(progn
+  (sb-win32::setenv "XDG_DATA_DIRS"
+                    (namestring (merge-pathnames "obj/sbcl-home/" (truename "../../"))))
+  (sb-win32::setenv "XDG_CONFIG_DIRS"
+                    (namestring (merge-pathnames "obj/sbcl-home/" (truename "../../")))))
 (defvar *system* (second sb-ext:*posix-argv*))
 ;; Convert dep filenames into module names. Depending on whether each Make step
 ;; saw the fasls as already-existing, or is making them, the dep is either the

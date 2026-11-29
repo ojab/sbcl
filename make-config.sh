@@ -26,6 +26,7 @@ else
     SBCL_PREFIX="/usr/local"
 fi
 SBCL_XC_HOST="sbcl --no-userinit --no-sysinit"
+SBCL_TOOLCHAIN=gcc
 
 # Parse command-line options.
 bad_option() {
@@ -81,6 +82,9 @@ do
         ;;
       --arch=)
         $optarg_ok && SBCL_ARCH=$optarg
+        ;;
+      --toolchain=)
+        $optarg_ok && SBCL_TOOLCHAIN=$optarg
         ;;
       --xc-host=)
         $optarg_ok && SBCL_XC_HOST=$optarg
@@ -219,6 +223,10 @@ Options:
 
       Mainly for doing x86 builds on x86-64.
 
+  --toolchain=<name>   Specify the C toolchain: gcc (default) or msvc.
+                       MSVC is supported for x86-64 Windows and requires
+                       Visual Studio's cl, ml64, link, nmake and dumpbin.
+
   --xc-host=<string>   Specify the Common Lisp compilation host.
 
       The string provided should be a command to invoke the
@@ -307,6 +315,7 @@ find_gnumake
 
 echo "GNUMAKE=\"$GNUMAKE\"; export GNUMAKE" >> output/build-config
 echo "SBCL_XC_HOST=\"$SBCL_XC_HOST\"; export SBCL_XC_HOST" >> output/build-config
+echo "SBCL_TOOLCHAIN=\"$SBCL_TOOLCHAIN\"; export SBCL_TOOLCHAIN" >> output/build-config
 if [ -n "$SBCL_HOST_LOCATION" ]; then
     echo "SBCL_HOST_LOCATION=\"$SBCL_HOST_LOCATION\"; export SBCL_HOST_LOCATION" >> output/build-config
 fi
@@ -484,6 +493,26 @@ then
 fi
 sbcl_arch=${SBCL_ARCH:-$guessed_sbcl_arch}
 echo sbcl_arch=\"$sbcl_arch\"
+if [ "$SBCL_TOOLCHAIN" != gcc ] && [ "$SBCL_TOOLCHAIN" != msvc ]; then
+    echo "Unsupported toolchain: $SBCL_TOOLCHAIN"
+    exit 1
+fi
+if [ "$SBCL_TOOLCHAIN" = msvc ]; then
+    if [ "$sbcl_os" != win32 ] || [ "$sbcl_arch" != x86-64 ]; then
+        echo "The MSVC toolchain is supported only on x86-64 Windows."
+        exit 1
+    fi
+    for tool in cl ml64 link nmake dumpbin; do
+        if ! command -v $tool > /dev/null; then
+            echo "MSVC build tool not found: $tool"
+            exit 1
+        fi
+    done
+    echo "CC=cl; export CC" >> output/build-config
+    MSYS2_ARG_CONV_EXCL='*'
+    export MSYS2_ARG_CONV_EXCL
+    echo "MSYS2_ARG_CONV_EXCL='*'; export MSYS2_ARG_CONV_EXCL" >> output/build-config
+fi
 if [ "$sbcl_arch" = "" ] ; then
     echo "can't guess target SBCL architecture, please specify --arch=<name>"
     exit 1
@@ -709,6 +738,9 @@ case "$sbcl_os" in
         ;;
     win32)
         printf ' :win32' >> $ltf
+        if [ "$SBCL_TOOLCHAIN" = msvc ]; then
+            printf ' :msvc' >> $ltf
+        fi
         #
         # Required features -- Some of these used to be optional, but
         # building without them is no longer considered supported:
@@ -762,6 +794,10 @@ case "$sbcl_arch" in
     if $android; then
         $GNUMAKE -C tools-for-build avx2 2> /dev/null
         if ! android_run tools-for-build/avx2 ; then
+            SBCL_CONTRIB_BLOCKLIST="$SBCL_CONTRIB_BLOCKLIST sb-simd"
+        fi
+    elif [ "$SBCL_TOOLCHAIN" = msvc ]; then
+        if ! (cd tools-for-build && nmake -f Makefile-msvc avx2.exe) 2> /dev/null || tools-for-build/avx2 ; then
             SBCL_CONTRIB_BLOCKLIST="$SBCL_CONTRIB_BLOCKLIST sb-simd"
         fi
     else
@@ -831,11 +867,14 @@ else
     then
         $CC tools-for-build/determine-endianness.c -o tools-for-build/determine-endianness
         android_run tools-for-build/determine-endianness >> $ltf
+    elif [ "$SBCL_TOOLCHAIN" = msvc ]; then
+        (cd tools-for-build && nmake -f Makefile-msvc determine-endianness.exe)
+        tools-for-build/determine-endianness >> $ltf
     else
         $GNUMAKE -C tools-for-build determine-endianness -I ../src/runtime
         tools-for-build/determine-endianness >> $ltf
     fi
-    export sbcl_os sbcl_arch android
+    export sbcl_os sbcl_arch android SBCL_TOOLCHAIN
     sh tools-for-build/grovel-features.sh >> $ltf
 fi
 

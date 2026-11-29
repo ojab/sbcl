@@ -1,6 +1,10 @@
 *.d
 *.dSYM
 *.o
+*.obj
+*.ilk
+*.map
+*.pdb
 *.so
 *.a
 *.fasl
@@ -27,6 +31,9 @@
 /src/runtime/ldb
 /src/runtime/sbcl.exe
 /src/runtime/sbcl.mk
+/src/runtime/sbcl.exp
+/src/runtime/msvc-runtime.def
+/src/runtime/msvc-asm.inc
 /src/runtime/shrinkwrap-sbcl*
 /src/runtime/target-arch-os.h
 /src/runtime/target-arch.h
@@ -46,6 +53,8 @@
 /tools-for-build/grovel-headers.exe
 /tools-for-build/mmap-rwx
 /tools-for-build/where-is-mcontext
+/tools-for-build/ucrt-test.exe
+/tools-for-build/os-provides-wakebyaddr-test.exe
 /contrib/asdf/asdf-upstream
 /doc/manual/*.html
 /version.lisp-expr

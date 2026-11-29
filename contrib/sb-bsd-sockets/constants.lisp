@@ -241,10 +241,10 @@
                         (optlen (* int)))) ;;; should be socklen-t!
  ;; Protocols
  ;; Android have those as enums, foiling #ifdef checks
- (#-android :integer #+android :integer-no-check IPPROTO_IP "IPPROTO_IP")
- (#-android :integer #+android :integer-no-check IPPROTO_IPV6 "IPPROTO_IPV6")
- (#-android :integer #+android :integer-no-check IPPROTO_ICMP "IPPROTO_ICMP")
- (#-android :integer #+android :integer-no-check IPPROTO_IGMP "IPPROTO_IGMP")
- (#-android :integer #+android :integer-no-check IPPROTO_TCP "IPPROTO_TCP")
- (#-android :integer #+android :integer-no-check IPPROTO_UDP "IPPROTO_UDP")
- (#-android :integer #+android :integer-no-check IPPROTO_RAW "IPPROTO_RAW"))
+ (#+(or android msvc) :integer-no-check #-(or android msvc) :integer IPPROTO_IP "IPPROTO_IP")
+ (#+(or android msvc) :integer-no-check #-(or android msvc) :integer IPPROTO_IPV6 "IPPROTO_IPV6")
+ (#+(or android msvc) :integer-no-check #-(or android msvc) :integer IPPROTO_ICMP "IPPROTO_ICMP")
+ (#+(or android msvc) :integer-no-check #-(or android msvc) :integer IPPROTO_IGMP "IPPROTO_IGMP")
+ (#+(or android msvc) :integer-no-check #-(or android msvc) :integer IPPROTO_TCP "IPPROTO_TCP")
+ (#+(or android msvc) :integer-no-check #-(or android msvc) :integer IPPROTO_UDP "IPPROTO_UDP")
+ (#+(or android msvc) :integer-no-check #-(or android msvc) :integer IPPROTO_RAW "IPPROTO_RAW"))

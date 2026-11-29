@@ -145,8 +145,13 @@ int main(int argc, char *argv[]) {
     if (argc != 2) {
         fprintf(stderr, \"Invalid argcount!\\n\");
         return 1;
-    } else
-        out = fopen(argv[1], \"w\");
+    }
+#ifdef _MSC_VER
+    if (fopen_s(&out, argv[1], \"w\") != 0)
+        out = NULL;
+#else
+    out = fopen(argv[1], \"w\");
+#endif
     if (!out) {
         fprintf(stderr, \"Error opening output file!\\n\");
         return 1;
@@ -228,6 +233,12 @@ int main(int argc, char *argv[]) {
                   (or (sb-ext:posix-getenv "SBCL_MACOSX_VERSION_MIN")
                       "10.4")))
        #+(and x86-64 sunos) '("-m64")
+       #+(and msvc sb-building-contrib)
+       '("/I../../src/runtime/msvc")
+       #+msvc
+       (list (namestring sourcefile) (format nil "/Fe~A" (namestring exefile))
+             "/link" "kernel32.lib" "ws2_32.lib" "advapi32.lib" "shell32.lib")
+       #-msvc
        (list "-o" (namestring exefile) (namestring sourcefile)))
       :search t
       :input nil

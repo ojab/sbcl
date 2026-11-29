@@ -31,6 +31,7 @@ fi
 
 export CC LANG LC_ALL
 
+
 # Load our build configuration
 . output/build-config
 
@@ -49,7 +50,28 @@ SBCL="$SBCL_TOP/src/runtime/sbcl --noinform --core $SBCL_TOP/output/sbcl.core \
 export SBCL
 
 set -e # exit with failure if any $GNUMAKE fails
-if [ -z "$*" ]; then
+if [ "$SBCL_TOOLCHAIN" = msvc ]; then
+    if [ -z "$*" ]; then
+        $GNUMAKE $SBCL_MAKE_JOBS -k -C contrib \
+            SBCL_TOP="$SBCL_TOP" SBCL_HOME="$SBCL_HOME" SBCL="$SBCL" \
+            CC="$CC" CFLAGS="$CFLAGS" \
+            SBCL_CONTRIB_BLOCKLIST="$SBCL_CONTRIB_BLOCKLIST" \
+            INCLUDE="$INCLUDE" LIB="$LIB" LIBPATH="$LIBPATH" \
+            HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" \
+            XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME" \
+            TMP="$TMP" TEMP="$TEMP"
+    else
+        for x in "$@"; do
+            $GNUMAKE -C contrib SBCL_TOP="$SBCL_TOP" SBCL_HOME="$SBCL_HOME" SBCL="$SBCL" \
+                CC="$CC" CFLAGS="$CFLAGS" \
+                SBCL_CONTRIB_BLOCKLIST="$SBCL_CONTRIB_BLOCKLIST" \
+                INCLUDE="$INCLUDE" LIB="$LIB" LIBPATH="$LIBPATH" \
+                HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" \
+                XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME" \
+                TMP="$TMP" TEMP="$TEMP" $x.fasl
+        done
+    fi
+elif [ -z "$*" ]; then
     $GNUMAKE $SBCL_MAKE_JOBS -k -C contrib
 else
     for x in "$@"; do

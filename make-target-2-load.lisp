@@ -57,6 +57,9 @@
 ;;; uninterned.
 ;;; Additionally, you can specify an arbitrary way to destroy
 ;;; random bootstrap stuff on per-package basis.
+#+msvc
+(push '("SB-C" sb-c::%vop-existsp) sb-int:*!removable-symbols*)
+
 (defun !unintern-init-only-stuff ()
   (dolist (package (list-all-packages))
     (sb-int:awhen (find-symbol "!REMOVE-BOOTSTRAP-SYMBOLS" package)

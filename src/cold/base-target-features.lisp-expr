@@ -468,6 +468,7 @@
  (:openbsd :auto :retain t)
  (:sunos :auto :retain t)
  (:win32 :auto :retain t)
+ (:msvc :auto :retain t)
 
  ;; Operating system families (not mutually exclusive)
  (:bsd :auto :retain t)
