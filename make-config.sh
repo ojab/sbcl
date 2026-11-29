@@ -99,7 +99,11 @@ do
         ALLOW_UNKNOWN_FEATURES=yes
         ;;
       --with | --with%)
-        if [ "$option" = "--with" -a -z "$ALLOW_UNKNOWN_FEATURES" ]; then
+        if [ "$optarg" = "rust-runtime" ]; then
+            # Not a Lisp feature: controls use of Rust for parts of
+            # the C runtime (src/runtime/rs).
+            USE_RUST_RUNTIME=yes
+        elif [ "$option" = "--with" -a -z "$ALLOW_UNKNOWN_FEATURES" ]; then
             WITH_FEATURES="$WITH_FEATURES (feature :$optarg)"
         else
             WITH_FEATURES="$WITH_FEATURES :$optarg"
@@ -109,7 +113,9 @@ do
         fi
         ;;
       --without | --without%)
-        if [ "$option" = "--without" -a -z "$ALLOW_UNKNOWN_FEATURES" ]; then
+        if [ "$optarg" = "rust-runtime" ]; then
+            USE_RUST_RUNTIME=no
+        elif [ "$option" = "--without" -a -z "$ALLOW_UNKNOWN_FEATURES" ]; then
             WITHOUT_FEATURES="$WITHOUT_FEATURES (feature :$optarg)"
         else
             WITHOUT_FEATURES="$WITHOUT_FEATURES :$optarg"
@@ -147,6 +153,22 @@ do
   esac
   some_options=true
 done
+
+# Decide whether to build the Rust portions of the C runtime
+# (src/runtime/rs).  Default: use Rust iff a cargo executable is
+# available.
+if [ -z "$USE_RUST_RUNTIME" ]; then
+    if command -v cargo >/dev/null 2>&1; then
+        USE_RUST_RUNTIME=yes
+    else
+        USE_RUST_RUNTIME=no
+    fi
+fi
+if [ "$USE_RUST_RUNTIME" = "yes" ] && ! command -v cargo >/dev/null 2>&1; then
+    echo "ERROR: --with-rust-runtime requires a cargo executable in PATH."
+    exit 1
+fi
+echo "//building Rust parts of the runtime: $USE_RUST_RUNTIME"
 
 if (test -f customize-target-features.lisp && \
     (test -n "$WITH_FEATURES" || test -n "$WITHOUT_FEATURES"))
@@ -194,6 +216,13 @@ Options:
       If not provided, the default is platform-specific. <size> is
       taken to be megabytes unless explicitly suffixed with Gb in
       order to specify the size in gigabytes.
+
+  --with-rust-runtime
+  --without-rust-runtime
+
+      Use (or don't use) Rust for parts of the C runtime
+      (src/runtime/rs).  These are not Lisp features.  The default
+      is to use Rust if a 'cargo' executable is found in PATH.
 
   --with-<feature>     Build with specified feature.
   --without-<feature>  Build without the specified feature.
@@ -284,7 +313,10 @@ fi
 sh clean.sh
 
 # Save prefix for make and install.sh.
+# NB: this file is included by src/runtime/GNUmakefile, so values
+# must be make(1) syntax, not shell syntax (no quotes).
 echo "SBCL_PREFIX='$SBCL_PREFIX'" > output/prefix.def
+echo "USE_RUST_RUNTIME=$USE_RUST_RUNTIME" >> output/prefix.def
 echo "$SBCL_DYNAMIC_SPACE_SIZE" > output/dynamic-space-size.txt
 
 # FIXME: Tweak this script, and the rest of the system, to support

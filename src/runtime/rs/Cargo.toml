@@ -1,0 +1,27 @@
+# Rust portions of the SBCL C runtime, linked in as a static library.
+# Each ported module exports the exact C symbols declared by the
+# corresponding header in src/runtime/, so C call sites are unchanged.
+#
+# This software is part of the SBCL system. See the README file for
+# more information.
+
+[package]
+name = "sbcl_rust_runtime"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+# No unwinding may ever cross into the C runtime, and a no_std build
+# cannot unwind at all, so every profile that produces the library
+# aborts on panic.  (cargo ignores this for the test profile, which
+# still unwinds so that #[should_panic] and the harness work.)
+[profile.release]
+panic = "abort"
+# Match the -g in CFLAGS.
+debug = true
+
+[profile.dev]
+panic = "abort"

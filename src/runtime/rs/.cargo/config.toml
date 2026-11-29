@@ -1,0 +1,7 @@
+# The C runtime is built with frame pointers preserved
+# (-fno-omit-leaf-frame-pointer); backtrace.c relies on them when
+# walking the C stack.  Do the same for Rust code.
+# (Cargo picks this file up because the build rule runs cargo with
+# src/runtime/rs as the working directory.)
+[build]
+rustflags = ["-C", "force-frame-pointers=yes"]

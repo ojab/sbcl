@@ -85,9 +85,51 @@ endif
 
 C_SRC = $(COMMON_SRC) ${ARCH_SRC} ${OS_SRC} ${GC_SRC}
 
+# Optional Rust portions of the runtime (see rs/).  When
+# USE_RUST_RUNTIME=yes (decided by make-config.sh and recorded in
+# output/prefix.def), the C files ported to Rust are dropped here and
+# replaced by the cargo-built static library, which provides the same
+# C symbols.
+# Rust build profile: release (default) or debug.  A debug build of the
+# runtime is useful in its own right: it enables the debug_assert!s that
+# check the C/Rust contracts at every FFI boundary.
+RUST_PROFILE ?= release
+ifeq ($(RUST_PROFILE),release)
+  RUST_CARGO_FLAGS = --release
+  RUST_PROFILE_DIR = release
+else
+  RUST_CARGO_FLAGS =
+  RUST_PROFILE_DIR = debug
+endif
+RUST_LIB = rs/target/$(RUST_PROFILE_DIR)/libsbcl_rust_runtime.a
+# The core references some runtime functions by name only (they are
+# looked up when it loads), so nothing in the C objects would pull those
+# archive members in.  Merge the whole archive into one relocatable
+# object instead of relying on the linker to reach every member.
+ifeq ($(shell uname -s),Darwin)
+  RUST_WHOLE_ARCHIVE = -Wl,-all_load
+  RUST_WHOLE_ARCHIVE_END =
+else
+  RUST_WHOLE_ARCHIVE = -Wl,--whole-archive
+  RUST_WHOLE_ARCHIVE_END = -Wl,--no-whole-archive
+endif
+RUST_OBJ = rs/target/$(RUST_PROFILE_DIR)/sbcl_rust_runtime.o
+RUST_PORTED_SRC = murmur_hash.c
+ifeq ($(USE_RUST_RUNTIME),yes)
+C_SRC := $(filter-out $(RUST_PORTED_SRC),$(C_SRC))
+RUST_OBJS = $(RUST_OBJ)
+endif
+
 SRCS = $(C_SRC) ${ASSEM_SRC}
 
-OBJS = $(C_SRC:.c=.o) $(ASSEM_SRC:.S=.o) ../../tlsf-bsd/tlsf/tlsf.o
+OBJS = $(C_SRC:.c=.o) $(ASSEM_SRC:.S=.o) ../../tlsf-bsd/tlsf/tlsf.o $(RUST_OBJS)
+
+$(RUST_LIB): $(wildcard rs/Cargo.toml rs/.cargo/config.toml rs/src/*.rs)
+	cd rs && cargo build $(RUST_CARGO_FLAGS)
+
+$(RUST_OBJ): $(RUST_LIB)
+	$(CC) -r -nostdlib $(RUST_WHOLE_ARCHIVE) $(RUST_LIB) \
+	  $(RUST_WHOLE_ARCHIVE_END) -o $@
 
 LIBS = ${OS_LIBS} $(LDLIBS) -lm
 
@@ -129,7 +171,7 @@ sbcl.o: $(OBJS)
 	$(LD) $(__LDFLAGS__) -r -o $@ $^
 
 libsbcl.a: $(OBJS)
-	rm -f $@ ; ar rcs $@ $^
+	rm -f $@ ; ar rcs $@ $(filter %.o,$^)
 
 PIC_OBJS = $(subst .o,.pic.o,$(OBJS))
 libsbcl.so: $(PIC_OBJS)
@@ -199,6 +241,7 @@ TAGS tags: $(SRCS) $(HEADERS) $(INC)
 clean:
 	-rm -f *.[do] ../../tlsf-bsd/tlsf/tlsf.o $(TARGET) *.tmp libsbcl.a \
  ldb unit-tests libsbcl.a shrinkwrap-sbcl* sbcl.mk core
+	-rm -rf rs/target
 
 %.d: %.c
 	@$(CC) $(DEPEND_FLAGS) $(CPPFLAGS) $< > $@.tmp; \
