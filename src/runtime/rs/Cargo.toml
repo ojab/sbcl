@@ -34,3 +34,9 @@ debug = true
 
 [profile.dev]
 panic = "abort"
+
+[dependencies]
+# Vendored under vendor/ as a path dependency, so that building the
+# runtime never needs network access and `cargo miri` can build its
+# sysroot (source replacement breaks that).
+libc = { path = "vendor/libc", default-features = false }

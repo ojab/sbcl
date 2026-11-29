@@ -9,6 +9,11 @@
 
 #![no_std]
 
+// The vendored libc crate is a dependency from this commit on; nothing
+// uses it until the first port that calls into libc, so name it here to
+// keep cargo from reporting an unused dependency.
+use libc as _;
+
 /// Constants and feature flags extracted from genesis/sbcl.h by
 /// build.rs.
 mod genesis {
