@@ -1,0 +1,85 @@
+!include genesis/Makefile.features
+
+CC = cl
+ML = ml64
+LINK = link
+
+MSVC_CPPFLAGS = /I. /Imsvc /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS \
+    /D_CRT_DECLARE_NONSTDC_NAMES=1 /DWINVER=0x0A00 /D_WIN32_WINNT=0x0A00
+MSVC_CFLAGS = /nologo /std:c11 /O2 /Oy- /MD /Zi /W3 /TC \
+    /wd4005 /wd4047 /wd4244 /wd4267 /wd4311 /wd4716
+MSVC_ASFLAGS = /nologo /Zi
+
+COMMON_SRC = alloc.c arena.c backtrace.c breakpoint.c coalesce.c \
+    coreparse.c dynbind.c funcall.c gc-common.c globals.c \
+    hopscotch.c interr.c interrupt.c largefile.c main.c \
+    math.c monitor.c murmur_hash.c os-common.c parse.c \
+    print.c time.c regnames.c runtime.c safepoint.c save.c \
+    sc-offset.c search.c stringspace.c thread.c stop-the-world.c \
+    var-io.c vars.c wrap.c
+ARCH_SRC = x86-64-arch.c
+OS_SRC = win32-os.c x86-64-win32-os.c msvc-dirent.c
+GC_SRC = fullcgc.c gencgc.c traceroot.c
+!if "$(LISP_FEATURE_IMMOBILE_SPACE)" == "1"
+GC_SRC = $(GC_SRC) immobile-space.c
+!endif
+
+C_SRC = $(COMMON_SRC) $(ARCH_SRC) $(OS_SRC) $(GC_SRC)
+C_OBJS = $(C_SRC:.c=.obj)
+OBJS = $(C_OBJS) x86-64-assem-msvc.obj \
+    ../../tlsf-bsd/tlsf/tlsf.obj
+OS_LIBS = kernel32.lib ws2_32.lib advapi32.lib shell32.lib
+!if "$(LISP_FEATURE_SB_FUTEX)" == "1"
+OS_LIBS = $(OS_LIBS) synchronization.lib
+!endif
+!if "$(LISP_FEATURE_SB_CORE_COMPRESSION)" == "1"
+OS_LIBS = $(OS_LIBS) zstd.lib
+!endif
+
+$(C_OBJS): compiler.h msvc/unistd.h msvc/dirent.h msvc/sys/time.h msvc/sys/param.h
+
+all: sbcl.exe sbcl.mk
+
+sbcl.exe: $(OBJS) msvc-runtime.def
+    $(LINK) /NOLOGO /MACHINE:X64 /OUT:$@ /DEF:msvc-runtime.def \
+        /NOIMPLIB /DEBUG /PDB:sbcl.pdb /MAP:sbcl.map /DYNAMICBASE:NO \
+        $(OBJS) $(OS_LIBS)
+
+msvc-runtime.def: $(OBJS) ../../tools-for-build/msvc-exports.ps1 mswin64.def mswin.def
+    powershell -NoProfile -ExecutionPolicy Bypass -File \
+        ../../tools-for-build/msvc-exports.ps1 -RuntimeDir . -Output $@ -RuntimeExports $(OBJS)
+
+msvc-asm.inc: ../../tools-for-build/gen-msvc-asm.ps1 \
+    genesis/sbcl.h genesis/closure.h genesis/static-symbols.h genesis/thread.h
+    powershell -NoProfile -ExecutionPolicy Bypass -File \
+        ../../tools-for-build/gen-msvc-asm.ps1 -RuntimeDir . -Output $@
+
+x86-64-assem-msvc.obj: x86-64-assem-msvc.asm msvc-asm.inc
+    $(ML) $(MSVC_ASFLAGS) /c /Fo$@ x86-64-assem-msvc.asm
+
+../../tlsf-bsd/tlsf/tlsf.obj: ../../tlsf-bsd/tlsf/tlsf.c
+    $(CC) $(MSVC_CPPFLAGS) $(MSVC_CFLAGS) /c ../../tlsf-bsd/tlsf/tlsf.c /Fo$@
+
+sbcl.mk:
+    @echo CC=cl > $@
+    @echo LD=link >> $@
+    @echo CFLAGS=$(MSVC_CFLAGS) >> $@
+    @echo ASFLAGS=$(MSVC_ASFLAGS) >> $@
+    @echo LINKFLAGS=/DEF:msvc-runtime.def /DYNAMICBASE:NO >> $@
+    @echo LIBS=$(OS_LIBS) >> $@
+
+.c.obj:
+    $(CC) $(MSVC_CPPFLAGS) $(MSVC_CFLAGS) /c $< /Fo$@
+
+clean:
+    -if exist *.obj del /q *.obj
+    -if exist sbcl.exe del /q sbcl.exe
+    -if exist sbcl.pdb del /q sbcl.pdb
+    -if exist sbcl.ilk del /q sbcl.ilk
+    -if exist sbcl.map del /q sbcl.map
+    -if exist sbcl.mk del /q sbcl.mk
+    -if exist sbcl.lib del /q sbcl.lib
+    -if exist sbcl.exp del /q sbcl.exp
+    -if exist msvc-runtime.def del /q msvc-runtime.def
+    -if exist msvc-asm.inc del /q msvc-asm.inc
+    -if exist ..\..\tlsf-bsd\tlsf\tlsf.obj del /q ..\..\tlsf-bsd\tlsf\tlsf.obj

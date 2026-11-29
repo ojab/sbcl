@@ -1328,6 +1328,9 @@ extern os_context_register_t *os_context_flags_addr(os_context_t *context);
 #endif
 
 extern lispobj call_into_lisp(lispobj fun, lispobj *args, int nargs);
+#ifdef _MSC_VER
+extern lispobj call_into_lisp_(lispobj, lispobj *, int, struct thread *);
+#endif
 extern void post_signal_tramp(void);
 extern void call_into_lisp_tramp(void);
 
@@ -1464,10 +1467,19 @@ arrange_return_to_c_function(os_context_t *context,
     *(sp-2)=*os_context_register_addr(context,reg_RBP);
     *(sp-1)=os_context_pc(context);
 
+#ifdef _MSC_VER
+    *os_context_register_addr(context,reg_RCX) =
+        (os_context_register_t)function;
+    *os_context_register_addr(context,reg_RDX) = 0;
+    *os_context_register_addr(context,reg_R8) = 0;
+    *os_context_register_addr(context,reg_R9) =
+        (os_context_register_t)get_sb_vm_thread();
+#else
     *os_context_register_addr(context,reg_RDI) =
         (os_context_register_t)function; /* function */
     *os_context_register_addr(context,reg_RSI) = 0;        /* arg. array */
     *os_context_register_addr(context,reg_RDX) = 0;        /* no. args */
+#endif
 #else
     struct thread *th = get_sb_vm_thread();
     build_fake_control_stack_frames(th,context);
@@ -1489,7 +1501,9 @@ arrange_return_to_c_function(os_context_t *context,
 
 #elif defined(LISP_FEATURE_X86_64)
     set_os_context_pc(context, (os_context_register_t)funptr);
+#ifndef _MSC_VER
     *os_context_register_addr(context,reg_RCX) = 0;
+#endif
     *os_context_register_addr(context,reg_RBP) = (os_context_register_t)(sp-2);
     *os_context_register_addr(context,reg_RSP) = (os_context_register_t)(sp-18);
 #else
@@ -1527,6 +1541,10 @@ arrange_return_to_lisp_function(os_context_t *context, lispobj function)
 #if defined(LISP_FEATURE_DARWIN) && defined(LISP_FEATURE_X86)
     arrange_return_to_c_function(context,
                                  (call_into_lisp_lookalike)call_into_lisp_tramp,
+                                 function);
+#elif defined(_MSC_VER)
+    arrange_return_to_c_function(context,
+                                 (call_into_lisp_lookalike)call_into_lisp_,
                                  function);
 #else
     arrange_return_to_c_function(context, call_into_lisp, function);

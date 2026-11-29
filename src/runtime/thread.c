@@ -849,8 +849,9 @@ extern void funcall_alien_callback(lispobj arg0, lispobj arg1, lispobj arg2,
   SBCL_SYSV_ABI;
 #endif
 
-/* This function's address is assigned into a static symbol's value slot,
- * so it has to look like a fixnum. lp#1991485 */
+/* The callback wrapper's address is assigned into a static symbol's value slot,
+ * so it has to look like a fixnum. lp#1991485. MSVC uses an aligned assembly
+ * thunk around this C implementation. */
 #ifdef _MSC_VER
 void callback_wrapper_trampoline_c(lispobj arg0, lispobj arg1, lispobj arg2)
 #else
