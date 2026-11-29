@@ -50,8 +50,6 @@ uint32_t hopscotch_hmix(uword_t);
 /* Lisp-object-aware hashing and comparison, provided by
  * hopscotch-objhash.c, usable as the 'hash' and 'compare' hooks
  * in struct hopscotch_table. */
-struct vector;
-uword_t sxhash_simple_string(struct vector* string);
 uint32_t sxhash_simple_string_key(uword_t key);
 uint32_t vector_sxhash(uword_t arg);
 int vector_eql(uword_t arg1, uword_t arg2);

@@ -142,7 +142,7 @@ static int hh_allocation_granularity = 4096;
 /// these blocks to the OS.  If even more is required, it will be allocated
 /// as needed, but we'll only keep on reserve at most two blocks.
 #define N_CACHED_ALLOCS 2
-char* cached_alloc[N_CACHED_ALLOCS];
+static char* cached_alloc[N_CACHED_ALLOCS];
 void hopscotch_init() // Called once on runtime startup, from gc_init().
 {
     // Prefill the cache with 2 entries, each the size of a kernel page.
@@ -363,7 +363,7 @@ void hopscotch_reset(tableptr ht)
 }
 
 /* Double the size of 'ht'. Called when an insertion overflows the table */
-tableptr hopscotch_resize_up(tableptr ht)
+static tableptr hopscotch_resize_up(tableptr ht)
 {
     int size = ht->mask + 1; // Logical bin count
     int old_max_index = hopscotch_max_key_index(*ht);

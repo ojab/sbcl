@@ -25,7 +25,7 @@
 #include "murmur_hash.h"
 
 /// Same as SB-KERNEL:%SXHASH-SIMPLE-STRING
-uword_t sxhash_simple_string(struct vector* string)
+static uword_t sxhash_simple_string(struct vector* string)
 {
 #ifdef SIMPLE_CHARACTER_STRING_WIDETAG
     unsigned int* char_string = (unsigned int*)(string->data);
