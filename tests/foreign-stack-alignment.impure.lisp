@@ -26,7 +26,8 @@
     output))
 (defun cc (&rest arguments)
   (apply #'run #+unix "./run-compiler.sh"
-         #+msvc "cl" #+(and win32 (not msvc)) (or #+arm64 "clang" "gcc") arguments))
+         #+msvc (or (sb-ext:posix-getenv "CC") "cl")
+         #+(and win32 (not msvc)) (or #+arm64 "clang" "gcc") arguments))
 
 (defvar *required-alignment*
   (or #+arm 8

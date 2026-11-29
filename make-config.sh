@@ -225,7 +225,8 @@ Options:
 
   --toolchain=<name>   Specify the C toolchain: gcc (default) or msvc.
                        MSVC is supported for x86-64 Windows and requires
-                       Visual Studio's cl, ml64, link, nmake and dumpbin.
+                       Visual Studio's cl or clang-cl, link or lld-link,
+                       ml64, nmake and dumpbin.
 
   --xc-host=<string>   Specify the Common Lisp compilation host.
 
@@ -502,13 +503,23 @@ if [ "$SBCL_TOOLCHAIN" = msvc ]; then
         echo "The MSVC toolchain is supported only on x86-64 Windows."
         exit 1
     fi
-    for tool in cl ml64 link nmake dumpbin; do
-        if ! command -v $tool > /dev/null; then
+    CC=${CC:-cl}
+    LD=${LD:-link}
+    export CC LD
+    for tool in "$CC" "$LD" ml64 nmake dumpbin; do
+        if ! command -v "$tool" > /dev/null; then
             echo "MSVC build tool not found: $tool"
             exit 1
         fi
     done
-    echo "CC=cl; export CC" >> output/build-config
+    echo "CC=\"$CC\"; export CC" >> output/build-config
+    echo "LD=\"$LD\"; export LD" >> output/build-config
+    for tool in "$CC" "$LD" cl; do
+        if bin=`command -v "$tool" 2> /dev/null`; then
+            PATH="`dirname "$bin"`:$PATH"
+        fi
+    done
+    export PATH
     MSYS2_ARG_CONV_EXCL='*'
     export MSYS2_ARG_CONV_EXCL
     echo "MSYS2_ARG_CONV_EXCL='*'; export MSYS2_ARG_CONV_EXCL" >> output/build-config

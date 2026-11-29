@@ -1,8 +1,12 @@
 !include genesis/Makefile.features
 
+!ifndef CC
 CC = cl
+!endif
 ML = ml64
-LINK = link
+!ifndef LD
+LD = link
+!endif
 
 MSVC_CPPFLAGS = /I. /Imsvc /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS \
     /D_CRT_DECLARE_NONSTDC_NAMES=1 /DWINVER=0x0A00 /D_WIN32_WINNT=0x0A00
@@ -41,9 +45,9 @@ $(C_OBJS): compiler.h msvc/unistd.h msvc/dirent.h msvc/sys/time.h msvc/sys/param
 all: sbcl.exe sbcl.mk
 
 sbcl.exe: $(OBJS) msvc-runtime.def
-    $(LINK) /NOLOGO /MACHINE:X64 /OUT:$@ /DEF:msvc-runtime.def \
-        /NOIMPLIB /DEBUG /PDB:sbcl.pdb /MAP:sbcl.map /DYNAMICBASE:NO \
-        $(OBJS) $(OS_LIBS)
+    $(LD) /NOLOGO /MACHINE:X64 /SUBSYSTEM:CONSOLE /ENTRY:mainCRTStartup /OUT:$@ \
+        /DEF:msvc-runtime.def /NOIMPLIB /DEBUG /PDB:sbcl.pdb /MAP:sbcl.map \
+        /DYNAMICBASE:NO $(OBJS) $(OS_LIBS)
 
 msvc-runtime.def: $(OBJS) ../../tools-for-build/msvc-exports.ps1 mswin64.def mswin.def
     powershell -NoProfile -ExecutionPolicy Bypass -File \
@@ -61,8 +65,8 @@ x86-64-assem-msvc.obj: x86-64-assem-msvc.asm msvc-asm.inc
     $(CC) $(MSVC_CPPFLAGS) $(MSVC_CFLAGS) /c ../../tlsf-bsd/tlsf/tlsf.c /Fo$@
 
 sbcl.mk:
-    @echo CC=cl > $@
-    @echo LD=link >> $@
+    @echo CC=$(CC) > $@
+    @echo LD=$(LD) >> $@
     @echo CFLAGS=$(MSVC_CFLAGS) >> $@
     @echo ASFLAGS=$(MSVC_ASFLAGS) >> $@
     @echo LINKFLAGS=/DEF:msvc-runtime.def /DYNAMICBASE:NO >> $@

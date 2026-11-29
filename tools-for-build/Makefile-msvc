@@ -1,26 +1,34 @@
+!ifndef CC
 CC = cl
+!endif
+!ifndef LD
+LD = link
+!endif
 MSVC_CPPFLAGS = /I../src/runtime /I../src/runtime/msvc \
     /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS \
     /D_CRT_DECLARE_NONSTDC_NAMES=1 /DWINVER=0x0A00 /D_WIN32_WINNT=0x0A00
 MSVC_CFLAGS = /nologo /std:c11 /O2 /W3 /wd4005 /TC
 OS_LIBS = kernel32.lib ws2_32.lib advapi32.lib shell32.lib synchronization.lib
 
+.c.obj:
+    $(CC) $(MSVC_CPPFLAGS) $(MSVC_CFLAGS) /c $< /Fo$@
+
 all: grovel-headers.exe determine-endianness.exe avx2.exe
 
-grovel-headers.exe: grovel-headers.c
-    $(CC) $(MSVC_CPPFLAGS) $(MSVC_CFLAGS) grovel-headers.c /Fe$@ /link $(OS_LIBS)
+grovel-headers.exe: grovel-headers.obj
+    $(LD) /NOLOGO /SUBSYSTEM:CONSOLE /OUT:$@ grovel-headers.obj $(OS_LIBS)
 
-determine-endianness.exe: determine-endianness.c
-    $(CC) $(MSVC_CPPFLAGS) $(MSVC_CFLAGS) determine-endianness.c /Fe$@ /link $(OS_LIBS)
+determine-endianness.exe: determine-endianness.obj
+    $(LD) /NOLOGO /SUBSYSTEM:CONSOLE /OUT:$@ determine-endianness.obj $(OS_LIBS)
 
-avx2.exe: avx2.c
-    $(CC) $(MSVC_CPPFLAGS) $(MSVC_CFLAGS) avx2.c /Fe$@ /link $(OS_LIBS)
+avx2.exe: avx2.obj
+    $(LD) /NOLOGO /SUBSYSTEM:CONSOLE /OUT:$@ avx2.obj $(OS_LIBS)
 
-ucrt-test.exe: ucrt-test.c
-    $(CC) $(MSVC_CPPFLAGS) $(MSVC_CFLAGS) ucrt-test.c /Fe$@ /link $(OS_LIBS)
+ucrt-test.exe: ucrt-test.obj
+    $(LD) /NOLOGO /SUBSYSTEM:CONSOLE /OUT:$@ ucrt-test.obj $(OS_LIBS)
 
-os-provides-wakebyaddr-test.exe: os-provides-wakebyaddr-test.c
-    $(CC) $(MSVC_CPPFLAGS) $(MSVC_CFLAGS) os-provides-wakebyaddr-test.c /Fe$@ /link $(OS_LIBS)
+os-provides-wakebyaddr-test.exe: os-provides-wakebyaddr-test.obj
+    $(LD) /NOLOGO /SUBSYSTEM:CONSOLE /OUT:$@ os-provides-wakebyaddr-test.obj $(OS_LIBS)
 
 clean:
     -if exist *.obj del /q *.obj

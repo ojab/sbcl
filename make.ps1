@@ -1,6 +1,8 @@
 param(
     [string]$XCHost = 'sbcl',
     [string]$Prefix = "$env:PROGRAMFILES\sbcl",
+    [string]$CC = '',
+    [string]$Linker = '',
     [string]$DynamicSpaceSize = '',
     [string[]]$WithFeatures = @(),
     [string[]]$WithoutFeatures = @(),
@@ -16,6 +18,16 @@ $script:XCHost = $XCHost
 $script:XCHostCore = $null
 $script:ContribBlocklist = @('sb-perf') + $WithoutContribs
 $script:BuiltContribs = @()
+if (-not $CC) {
+    $CC = if ($env:CC) { $env:CC } else { 'cl' }
+}
+if (-not $Linker) {
+    $Linker = if ($env:LD) { $env:LD } else { 'link' }
+}
+$script:CC = $CC
+$script:Linker = $Linker
+$env:CC = $script:CC
+$env:LD = $script:Linker
 
 function Invoke-Checked {
     param(
@@ -189,7 +201,8 @@ function Set-NativeConfiguration {
         'SBCL_TEST_HOST="' + $script:XCHost + '"'
         'SBCL_XC_HOST="' + $script:XCHost + ' --no-userinit --no-sysinit"; export SBCL_XC_HOST'
         'SBCL_TOOLCHAIN="msvc"; export SBCL_TOOLCHAIN'
-        'CC=cl; export CC'
+        'CC="' + $script:CC + '"; export CC'
+        'LD="' + $script:Linker + '"; export LD'
         'SBCL_CONTRIB_BLOCKLIST=" ' + ($script:ContribBlocklist -join ' ') + '"; export SBCL_CONTRIB_BLOCKLIST'
     ) | Set-Content 'output/build-config' -Encoding ascii
 }
@@ -288,7 +301,8 @@ function Build-Asdf {
 
 function Build-NativeContribs {
     if ($NoContribs) { return }
-    $env:CC = 'cl'
+    $env:CC = $script:CC
+    $env:LD = $script:Linker
     $env:CFLAGS = ''
     $env:SBCL_TOP = '../../'
     $env:SBCL_HOME = Join-Path $script:Root 'obj/sbcl-home'
@@ -326,7 +340,8 @@ function Build-NativeContribs {
 }
 
 Set-Location $script:Root
-foreach ($tool in 'cl', 'ml64', 'link', 'nmake', 'dumpbin') {
+$requiredTools = @($script:CC, $script:Linker, 'ml64', 'nmake', 'dumpbin') | Select-Object -Unique
+foreach ($tool in $requiredTools) {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
         throw "MSVC build tool not found: $tool. Use an x64 Native Tools PowerShell."
     }

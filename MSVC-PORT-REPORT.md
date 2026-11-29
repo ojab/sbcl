@@ -5,9 +5,10 @@
 This work adds two build routes for SBCL on x86-64 Windows while preserving
 the existing GCC/MinGW build as the default:
 
-1. MSVC for target C and assembly code, with Git Bash and MinGW/MSYS tools
-   for build orchestration.
-2. A native PowerShell build using MSVC without MinGW or MSYS build tools.
+1. MSVC (cl or clang-cl) for target C and assembly code, with Git Bash and
+   MinGW/MSYS tools for build orchestration.
+2. A native PowerShell build using MSVC (cl or clang-cl) without MinGW or MSYS
+   build tools.
 
 Both routes require an existing SBCL as the cross-compilation host. The port
 does not change the supported architecture scope: MSVC builds are supported
@@ -33,7 +34,10 @@ sh make.sh --arch=x86-64 --toolchain=msvc
 
 This retains the existing `make.sh` orchestration while selecting `cl`,
 `ml64`, `link`, `nmake`, and `dumpbin` for target compilation and inspection.
-The default Windows build remains `sh make.sh --arch=x86-64` with GCC/MinGW.
+Set `CC=clang-cl` to use clang-cl instead of `cl`, and `LD=lld-link` to use
+LLVM's linker instead of `link`; `ml64`, `nmake`, and `dumpbin` are still
+provided by the Microsoft toolchain. The default Windows build remains
+`sh make.sh --arch=x86-64` with GCC/MinGW.
 
 ### Native MSVC Build
 
@@ -49,15 +53,33 @@ passes, Genesis header comparison, runtime compilation, warm/core generation,
 and contrib builds. It uses PowerShell and Visual Studio/Microsoft SDK tools,
 not a shell, GNU Make, GCC, MinGW binutils, or MinGW headers.
 
-The driver also supports `-Prefix`, `-DynamicSpaceSize`, `-WithFeatures`,
-`-WithoutFeatures`, `-WithoutContribs`, `-NoContribs`, and the developer
-incremental option `-Resume`.
+The driver also supports `-Prefix`, `-CC`, `-Linker`, `-DynamicSpaceSize`,
+`-WithFeatures`, `-WithoutFeatures`, `-WithoutContribs`, `-NoContribs`, and the
+developer incremental option `-Resume`. Pass `-CC clang-cl` to compile target C
+code with clang-cl instead of cl, and `-Linker lld-link` to link with lld-link
+instead of link.
+
+### clang-cl and lld-link
+
+Both routes accept clang-cl as a drop-in replacement for cl and lld-link as a
+drop-in replacement for link. The LLVM tools must be on PATH; the Visual Studio
+assembler and inspection tools are still used.
+
+```sh
+CC=clang-cl LD=lld-link sh make.sh --arch=x86-64 --toolchain=msvc
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\make.ps1 -CC clang-cl `
+    -Linker lld-link -XCHost C:\path\to\sbcl.exe
+```
 
 ## Implementation Overview
 
 - `src/runtime/compiler.h` abstracts compiler-specific attributes, atomics,
   frame-address operations, floating-point helpers, and compiler barriers.
-- `src/runtime/Makefile-msvc` builds the runtime with MSVC and MASM.
+- `src/runtime/Makefile-msvc` builds and links the runtime with cl or clang-cl
+  and link or lld-link, plus MASM.
 - `src/runtime/x86-64-assem-msvc.asm` supplies Microsoft x64 ABI entry points,
   callbacks, CPU/FPU helpers, interrupt stubs, and stack scrubbing.
 - `src/runtime/msvc/` provides UCRT compatibility declarations and constants.

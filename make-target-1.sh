@@ -37,8 +37,11 @@ fi
 echo //building runtime system and symbol table file
 
 if [ "$SBCL_TOOLCHAIN" = msvc ]; then
-    msvc_bin=`dirname "$(command -v cl)"`
-    PATH="$msvc_bin:$PATH"
+    for tool in "$CC" "$LD" cl; do
+        if bin=`command -v "$tool" 2> /dev/null`; then
+            PATH="`dirname "$bin"`:$PATH"
+        fi
+    done
     export PATH
     (cd src/runtime && nmake -f Makefile-msvc clean && nmake -f Makefile-msvc all)
 else
