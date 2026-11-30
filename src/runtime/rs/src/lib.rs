@@ -37,6 +37,7 @@ mod hopscotch_objhash;
 #[cfg(feature = "ldb")]
 mod ldb;
 mod math;
+mod monitor;
 mod murmur_hash;
 mod support;
 // os-common.c's portable half; the rest (semaphores, dlopen, core

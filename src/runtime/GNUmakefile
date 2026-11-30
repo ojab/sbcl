@@ -126,7 +126,7 @@ RUST_OFFSETS_H = ../../output/rust-offsets.h
 RUST_OFFSETS_TOOL = ../../tools-for-build/rs-offsets
 RUST_PORTED_SRC = murmur_hash.c math.c hopscotch.c hopscotch-objhash.c \
 	var-io-codec.c parse-tokens.c regnames.c search.c coalesce.c sc-offset.c \
-	vars.c print.c
+	vars.c monitor.c print.c
 ifndef LISP_FEATURE_DARWIN_JIT
 # stringspace.c's Darwin/JIT variant is empty functions plus no
 # test_dirty_all_gc_cards at all; the Rust module covers only the real one.
