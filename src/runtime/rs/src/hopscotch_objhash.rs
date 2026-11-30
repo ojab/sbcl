@@ -18,11 +18,6 @@ use crate::hopscotch::hmix;
 use crate::murmur_hash::murmur_hash3;
 use crate::support::{N_WORD_BYTES, fixnum_at, header_widetag, widetag_of};
 
-unsafe extern "C" {
-    /// gc-common.c: per-widetag object size functions.
-    static sizetab: [Option<unsafe extern "C" fn(*mut usize) -> isize>; 256];
-}
-
 // ------------------------------------------------------------------
 // Object accessors (struct vector, lispobj.h helpers).
 
@@ -34,21 +29,6 @@ unsafe extern "C" {
 unsafe fn vector_len(obj: *const usize) -> isize {
     // SAFETY: per the contract.
     unsafe { fixnum_at(obj.add(1)) }
-}
-
-/// The object's total size in words, per the C runtime.
-unsafe fn object_words(widetag: u32, obj: *mut usize) -> isize {
-    debug_assert!(widetag <= 0xFF, "widetag out of range");
-    debug_assert!(!obj.is_null(), "object must be non-null");
-    // SAFETY: per the caller's contract, OBJ really has the given
-    // widetag, so its sizer applies; the table index is in range.
-    match unsafe { sizetab[widetag as usize] } {
-        Some(f) => unsafe { f(obj) },
-        // The C code calls through unconditionally; a missing entry is
-        // a bug.  There is nothing to unwind to in the runtime, so
-        // report it the way the C code does.
-        None => crate::support::lose(b"null sizetab entry\0"),
-    }
 }
 
 /// # Safety
@@ -123,7 +103,8 @@ pub(crate) unsafe extern "C" fn vector_sxhash(arg: usize) -> u32 {
     // SAFETY: object points at a vector-like Lisp object.
     let header = unsafe { *object };
     let widetag = header_widetag(header);
-    let nwords = unsafe { object_words(widetag, object) };
+    // SAFETY: per the enclosing function's contract.
+    let nwords = unsafe { crate::support::object_words(object) };
     // Mix words.  At present this works correctly only for
     // specialized vectors, general vectors with eq-comparable
     // elements, and numbers that do not contain pointers.
@@ -159,7 +140,8 @@ pub(crate) unsafe extern "C" fn vector_eql(arg1: usize, arg2: usize) -> i32 {
         return 0; // not eql - different type objects
     }
     let widetag1 = header_widetag(header1);
-    let nwords = unsafe { object_words(widetag1, obj1) };
+    // SAFETY: per the enclosing function's contract.
+    let nwords = unsafe { crate::support::object_words(obj1) };
     // ASSUMPTION: the range of number widetags ends with
     // (COMPLEX DOUBLE-FLOAT).
     if widetag1 <= COMPLEX_DOUBLE_FLOAT_WIDETAG {

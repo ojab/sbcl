@@ -10,6 +10,7 @@ use core::ffi::{c_char, c_int, c_void};
 
 use libc::{FILE, fputs};
 use crate::genesis::OTHER_POINTER_LOWTAG;
+use crate::search::search_for_symbol;
 
 unsafe extern "C" {
     // vars.c
@@ -17,8 +18,6 @@ unsafe extern "C" {
     fn var_value(var: *mut core::ffi::c_void) -> usize; // lispobj
     // gc-common.c
     fn gc_managed_addr_p(addr: usize) -> bool;
-    // search.c: looks for a symbol of NAME in [START,END)
-    fn search_for_symbol(name: *const c_char, start: usize, end: usize, ci: bool) -> *mut usize;
     // thread.c: the exported form of the static-inline get_sb_vm_thread
     fn sb_current_thread() -> *mut c_void; // struct thread*
     // os.c (per-arch)
@@ -383,7 +382,7 @@ unsafe fn free_interrupt_context_index(th: *mut c_char) -> c_int {
 /// # Safety
 ///
 /// NAME must point to a NUL-terminated string.
-unsafe fn lookup_symbol(name: *mut c_char) -> Lispobj {
+unsafe fn lookup_symbol(name: &[u8]) -> Option<Lispobj> {
     // SAFETY: reading the runtime's own space boundaries.
     unsafe {
         let mut ranges: [(usize, usize); 3] = [(0, 0); 3];
@@ -405,14 +404,15 @@ unsafe fn lookup_symbol(name: *mut c_char) -> Lispobj {
         }
         for ignore_case in [false, true] {
             for &(start, end) in ranges.iter() {
-                let headerptr = search_for_symbol(name, start, end, ignore_case);
-                if !headerptr.is_null() {
-                    return headerptr as Lispobj + OTHER_POINTER_LOWTAG as usize;
+                if let Some(headerptr) =
+                    search_for_symbol(name, start as *mut Lispobj, end as *mut Lispobj, ignore_case)
+                {
+                    return Some(headerptr as Lispobj + OTHER_POINTER_LOWTAG as usize);
                 }
             }
         }
     }
-    0
+    None
 }
 
 /// Parse a register designator (as in "$rax"): either "$rN"/"$RN" for a
@@ -539,12 +539,15 @@ pub unsafe extern "C" fn parse_lispobj(
             if string_to_long(token, &mut value) {
                 result = value;
             } else {
-                result = lookup_symbol(token);
-                if result == 0 {
-                    fprint(errstream, "invalid Lisp object: ``");
-                    fprint(errstream, cstr(token));
-                    fprint(errstream, "''\n\0");
-                    return 0;
+                let name = core::ffi::CStr::from_ptr(token).to_bytes();
+                match lookup_symbol(name) {
+                    Some(symbol) => result = symbol,
+                    None => {
+                        fprint(errstream, "invalid Lisp object: ``");
+                        fprint(errstream, cstr(token));
+                        fprint(errstream, "''\n\0");
+                        return 0;
+                    }
                 }
             }
         }

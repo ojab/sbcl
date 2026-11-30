@@ -26,6 +26,10 @@
  */
 
 #include "genesis/sbcl.h"
+#include "genesis/brothertree.h"
+#include "genesis/instance.h"
+#include "genesis/package.h"
+#include "genesis/split-ordered-list.h"
 #include "genesis/thread.h"
 #include "genesis/symbol.h"
 #include "lispregs.h"
@@ -53,6 +57,34 @@ int main(void)
     /* parse.c: the saved signal contexts hang off the thread's extra
      * data, at an address computed from dynamic_values_bytes. */
     OFFSET(extra_thread_data, sigcontexts);
+
+    /* search.c: the package / symbol-table lookup, plus the brothertree
+     * nodes and the split-ordered-list. */
+    OFFSET(package, id);
+    OFFSET(package, internal_symbols);
+    OFFSET(package, external_symbols);
+    OFFSET(symbol_table, _cells);
+    printf("#define RUST_PACKAGE_LAYOUT_ID %d\n", PACKAGE_LAYOUT_ID);
+    OFFSET(layout, uw_id_word0);
+    OFFSET(binary_node, uw_key);
+    OFFSET(binary_node, _left);
+    OFFSET(binary_node, _right);
+    SIZEOF(binary_node);
+    OFFSET(unary_node, child);
+    OFFSET(solist_node, _node_next);
+    OFFSET(solist_node, node_hash);
+    OFFSET(solist_node, so_key);
+    OFFSET(split_ordered_list, bins);
+    /* LFLIST_TAIL_ATOM is static-space-relative, so emit the offset. */
+    printf("#define RUST_LFLIST_TAIL_ATOM_OFFSET %lu\n",
+           (unsigned long)(LFLIST_TAIL_ATOM - STATIC_SPACE_START));
+    /* Layout ids live in genesis/instance.h, which build.rs does not
+     * read.  (PACKAGE_LAYOUT_ID, above, is the negative one.) */
+    printf("#define RUST_BROTHERTREE_UNARY_NODE_LAYOUT_ID %d\n",
+           BROTHERTREE_UNARY_NODE_LAYOUT_ID);
+    /* NIL rides along with them: static space start is chosen at load.*/
+    printf("#define RUST_NIL_OFFSET %lu\n",
+           (unsigned long)(NIL - STATIC_SPACE_START));
 
     /* parse.c also needs a few values that only the arch and symbol
      * headers know: the register count, and the tls index of

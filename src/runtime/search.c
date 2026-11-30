@@ -27,6 +27,10 @@
 #include "genesis/split-ordered-list.h"
 #include "genesis/brothertree.h"
 
+/* This file is the fallback implementation: when the Rust runtime is
+ * enabled the whole of it is provided by rs/src/search.rs and the file
+ * is not compiled at all (see RUST_PORTED_SRC in the GNUmakefile).
+ */
 lispobj *
 search_read_only_space(void *pointer)
 {

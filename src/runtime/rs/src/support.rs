@@ -7,7 +7,12 @@
 
 #![allow(dead_code)] // not every module uses every helper
 
-use crate::genesis::{N_FIXNUM_TAG_BITS, WIDETAG_MASK};
+use crate::genesis::{CONS_SIZE, N_FIXNUM_TAG_BITS, WIDETAG_MASK};
+
+unsafe extern "C" {
+    /// gc-common.c: per-widetag object size functions.
+    static sizetab: [Option<unsafe extern "C" fn(*mut usize) -> isize>; 256];
+}
 
 pub const N_WORD_BYTES: usize = core::mem::size_of::<usize>();
 /// log2(N_WORD_BYTES): shift amount for word-indexed access.
@@ -36,6 +41,29 @@ pub fn lose(msg: &'static [u8]) -> ! {
     }
 }
 
+/// lose() with the one integer argument its message needs (e.g. "%d").
+/// Never returns.
+pub fn lose_int(msg: &'static [u8], value: i32) -> ! {
+    // SAFETY: as for lose(); the message's single format directive
+    // matches the one argument passed.
+    #[cfg(not(test))]
+    // SAFETY: per the enclosing function's contract.
+    unsafe {
+        unsafe extern "C" {
+            fn lose(fmt: *const core::ffi::c_char, ...) -> !;
+        }
+        lose(msg.as_ptr() as *const core::ffi::c_char, value)
+    }
+    #[cfg(test)]
+    {
+        panic!(
+            "{} (value {})",
+            core::str::from_utf8(msg).unwrap_or("lose"),
+            value
+        );
+    }
+}
+
 /// The C code's gc_assert, without the COMPILING_TESTS distinction.
 #[track_caller]
 pub fn gc_assert(cond: bool, msg: &'static [u8]) {
@@ -60,6 +88,44 @@ pub unsafe fn widetag_of(obj: *const u8) -> u32 {
     // SAFETY: as above.
     unsafe {
         (*obj.add(N_WORD_BYTES - 1)) as u32
+    }
+}
+
+/// The object's total size in words, per the C runtime's sizetab[].
+///
+/// # Safety
+///
+/// OBJ must point at a real Lisp object header.
+pub unsafe fn object_words(obj: *mut usize) -> isize {
+    // SAFETY: per the contract.
+    let widetag = unsafe { widetag_of(obj as *const u8) } as usize;
+    debug_assert!(!obj.is_null(), "object must be non-null");
+    // SAFETY: as above; the widetag indexes the table.
+    match unsafe { sizetab[widetag] } {
+        // SAFETY: per the contract, the sizer applies to OBJ.
+        Some(f) => unsafe { f(obj) },
+        // The C code calls through unconditionally; a missing entry is
+        // a bug.  There is nothing to unwind to in the runtime, so
+        // report it the way the C code does.
+        None => lose(b"null sizetab entry\0"),
+    }
+}
+
+/// The C runtime's object_size(): like object_words, but a NULL sizetab
+/// entry means the "object" is a cons, which has no header and so no
+/// widetag of its own.  Heap-walking code must use this.
+///
+/// # Safety
+///
+/// OBJ must point into a heap range of the kind the caller is walking.
+pub unsafe fn object_size(obj: *mut usize) -> isize {
+    // SAFETY: per the contract.
+    let widetag = unsafe { widetag_of(obj as *const u8) } as usize;
+    // SAFETY: as above; the widetag indexes the table.
+    match unsafe { sizetab[widetag] } {
+        // SAFETY: the sizer applies to OBJ.
+        Some(f) => unsafe { f(obj) },
+        None => CONS_SIZE as isize,
     }
 }
 

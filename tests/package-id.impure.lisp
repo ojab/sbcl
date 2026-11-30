@@ -76,3 +76,42 @@
         (let ((the-symbol (intern "FROBOLA" package)))
           (assert (eq (symbol-package the-symbol) package)))))
     (assert (> n 65450)))) ; assert that we exercised lots of bit patterns
+
+;;; The runtime's package lookup (search.c, or the Rust port in
+;;; rs/src/search.rs) is part of the ABI: save.c and backtrace.c call it,
+;;; and the runtime is linked with --export-dynamic, so it can be tested
+;;; through SB-ALIEN.
+
+(defun runtime-get-package-by-id (id)
+  (sb-alien:alien-funcall
+   (sb-alien:extern-alien "get_package_by_id"
+                          (function sb-alien:unsigned sb-alien:int))
+   id))
+
+(defun runtime-find-symbol (name package-address)
+  (sb-alien:alien-funcall
+   (sb-alien:extern-alien "find_symbol"
+                          (function sb-alien:unsigned sb-alien:c-string
+                                    sb-alien:unsigned))
+   name package-address))
+
+(with-test (:name (get-package-by-id :agrees-with-package-id))
+  (dolist (package-name '("CL" "SB-KERNEL" "SB-IMPL"))
+    (let ((package (find-package package-name)))
+      (assert (eql (runtime-get-package-by-id (sb-impl::package-id package))
+                   (sb-kernel:get-lisp-obj-address package))))))
+
+(with-test (:name (find-symbol :agrees-with-find-symbol))
+  ;; find_symbol returns a native pointer (the C code returns SYMBOL(thing)),
+  ;; so compare it with the tagged address minus the lowtag.
+  (flet ((address-of (name package-name)
+           (let ((symbol (find-symbol name package-name)))
+             (assert symbol)
+             (logandc2 (sb-kernel:get-lisp-obj-address symbol) 15))))
+    ;; An external symbol, an internal one, and a name that is not there.
+    (let ((cl (sb-kernel:get-lisp-obj-address (find-package "CL")))
+          (sb-kernel (sb-kernel:get-lisp-obj-address (find-package "SB-KERNEL"))))
+      (assert (= (runtime-find-symbol "CAR" cl) (address-of "CAR" "CL")))
+      (assert (= (runtime-find-symbol "%MAKE-SYMBOL" sb-kernel)
+                 (address-of "%MAKE-SYMBOL" "SB-KERNEL")))
+      (assert (zerop (runtime-find-symbol "NO-SUCH-SYMBOL-XYZ" cl))))))

@@ -45,13 +45,16 @@ fn offsets_module(text: &str) -> String {
         if !name.starts_with("RUST_") {
             continue;
         }
-        let val: u64 = tok
-            .trim_end_matches(['/', '*'])
-            .parse()
-            .unwrap_or_else(|_| panic!("bad offset {name}: {tok}"));
+        let tok = tok.trim_end_matches(['/', '*']);
         // RUST_OFFSET_thread__field -> OFFSET_THREAD__FIELD
         let const_name = name.trim_start_matches("RUST_").to_uppercase();
-        out.push_str(&format!("pub const {}: usize = {};\n", const_name, val));
+        // Layout ids are naturally signed (PACKAGE_LAYOUT_ID is -126);
+        // everything else here is an offset or a size.
+        match tok.parse::<i64>() {
+            Ok(v) if v < 0 => out.push_str(&format!("pub const {}: i32 = {};\n", const_name, v)),
+            Ok(v) => out.push_str(&format!("pub const {}: usize = {};\n", const_name, v)),
+            Err(_) => panic!("bad offset {name}: {tok}"),
+        }
     }
     if out.is_empty() {
         panic!("no RUST_* definitions in {OFFSETS}");
@@ -80,12 +83,22 @@ fn main() {
         "GENCGC_CARD_SHIFT",
         "N_FIXNUM_TAG_BITS",
         "WIDETAG_MASK",
+        "SYMBOL_WIDETAG",
+        "CODE_HEADER_WIDETAG",
+        "CONS_SIZE",
+        "LOWTAG_MASK",
+        "INSTANCE_POINTER_LOWTAG",
+        "INSTANCE_LENGTH_SHIFT",
+        "INSTANCE_LENGTH_MASK",
         "N_WIDETAG_BITS",
         "OTHER_POINTER_LOWTAG",
         "BIGNUM_WIDETAG",
         "COMPLEX_DOUBLE_FLOAT_WIDETAG",
         "SIMPLE_ARRAY_WIDETAG",
         "SIMPLE_BASE_STRING_WIDETAG",
+        "SIMPLE_VECTOR_WIDETAG",
+        "INSTANCE_WIDETAG",
+        "LIST_POINTER_LOWTAG",
         "SIMPLE_ARRAY_SIGNED_BYTE_8_WIDETAG",
         "SIMPLE_ARRAY_UNSIGNED_BYTE_8_WIDETAG",
         "UNBOUND_MARKER_WIDETAG",
@@ -131,6 +144,8 @@ fn main() {
         "LISP_FEATURE_WIN32",
         "LISP_FEATURE_SB_THREAD",
         "LISP_FEATURE_SB_CORE_COMPRESSION",
+        "LISP_FEATURE_IMMOBILE_SPACE",
+        "LISP_FEATURE_SB_UNICODE",
         "LISP_FEATURE_X86",
         "LISP_FEATURE_OS_PROVIDES_POSIX_SPAWN",
         "LISP_FEATURE_OS_PROVIDES_CLOSE_RANGE_WRAPPER",

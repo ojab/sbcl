@@ -34,6 +34,7 @@ mod parse;
 // run-program.c is unix-only (win32 has its own spawn in C).
 #[cfg(not(lisp_feature_win32))]
 mod run_program;
+mod search;
 mod var_io;
 // var-io.c's ZSTD half; only compiled with sb-core-compression.
 #[cfg(lisp_feature_sb_core_compression)]
