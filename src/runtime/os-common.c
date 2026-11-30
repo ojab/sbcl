@@ -42,6 +42,14 @@
  * helpers, copied_string, and the errno accessors.  Everything else -
  * semaphores, dlopen, core mapping, the signal-context accessors, guard
  * pages, the ELF core writer - stays here. */
+
+/* Where the runtime found itself, and the contrib directory's place
+ * relative to it.  initialize_lisp (runtime.c) sets the former and uses
+ * the latter; the core search reads both.  They live here because
+ * standalone ldb links os-common.o but not runtime.o. */
+char libpath[] = "../lib/sbcl";
+char *sbcl_runtime_home;
+
 #if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 
 /*

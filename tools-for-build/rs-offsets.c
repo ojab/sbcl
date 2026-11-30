@@ -26,6 +26,7 @@
  */
 
 
+#include <limits.h> /* PATH_MAX */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -82,6 +83,9 @@ int main(void)
     OFFSET(thread, control_stack_end);
     OFFSET(thread, alien_stack_start); /* binding_stack_start is above */
     OFFSET(thread, next);
+
+    /* runtime.c's core search: the size of the buffer it builds paths in. */
+    printf("#define RUST_PATH_MAX %d\n", PATH_MAX);
 
     /* os-common.c's guard pages: madvise is preferred over mprotect, but
      * only if the headers know the advice, so whether they do is a build

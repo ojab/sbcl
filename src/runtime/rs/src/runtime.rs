@@ -4,9 +4,10 @@
 //!
 //! The chattiness (print_help, print_version, print_banner and
 //! print_environment) comes along, since the option parser is what makes
-//! it print.  initialize_lisp and the core search (search_for_core,
-//! search_for_executable) stay in C: they are about finding and starting
-//! an image rather than about reading the command line.
+//! it print, and so does the search for the core file and for the
+//! runtime's own path: dir_name, search_for_core and
+//! search_for_executable.  initialize_lisp, which calls all of them and
+//! then maps the core, stays in C.
 
 // The win32 variant of parse_argv has to call CommandLineToArgvW and
 // keep wchar_t arguments, so it stays in C.
@@ -21,7 +22,7 @@ use crate::offsets::{
     OFFSET_CMDLINE_OPTIONS__DISABLE_LOSSAGE_HANDLER_P, OFFSET_CMDLINE_OPTIONS__MERGE_CORE_PAGES,
     OFFSET_MEMSIZE_OPTIONS__DYNAMIC_SPACE_SIZE, OFFSET_MEMSIZE_OPTIONS__PRESENT_IN_CORE,
     OFFSET_MEMSIZE_OPTIONS__THREAD_CONTROL_STACK_SIZE, OFFSET_MEMSIZE_OPTIONS__THREAD_TLS_BYTES,
-    SIZEOF_CMDLINE_OPTIONS, SIZEOF_LISP_STARTUP_OPTIONS, SIZEOF_MEMSIZE_OPTIONS,
+    PATH_MAX, SIZEOF_CMDLINE_OPTIONS, SIZEOF_LISP_STARTUP_OPTIONS, SIZEOF_MEMSIZE_OPTIONS,
 };
 use crate::support::{N_WORD_BYTES, format_int, lose, lose_str, lose_str2};
 
@@ -668,6 +669,325 @@ pub unsafe extern "C" fn parse_argv(
     }
 }
 
+// ------------------------------------------------------------------
+// Finding the runtime's own path and the core file.
+//
+// initialize_lisp (C) calls these in this order: search_for_executable to
+// see whether argv[0] names an executable with an embedded core, dir_name
+// to get the directory to look for contribs and the core relative to, and
+// search_for_core to find sbcl.core when the command line did not name one.
+
+unsafe extern "C" {
+    /// The directory the core and contribs are looked for relative to;
+    /// set by initialize_lisp before the search.
+    static mut sbcl_runtime_home: *mut c_char;
+    /// "../lib/sbcl", the contrib directory's place relative to the
+    /// executable.  Its address is the string; read it with CStr.
+    static libpath: c_char;
+}
+
+/// A malloced NUL-terminated string made of the concatenation of PARTS.
+///
+/// # Safety
+///
+/// The caller must free the result (with free(3), as the C code does).
+unsafe fn concatenate(parts: &[&[u8]]) -> *mut c_char {
+    let length: usize = parts.iter().map(|part| part.len()).sum();
+    // SAFETY: checked_malloc has no preconditions and does not return
+    // null (it gives up on failure).
+    let buffer = unsafe { checked_malloc(length + 1) }.cast::<c_char>();
+    let mut offset = 0;
+    for part in parts {
+        // SAFETY: BUFFER has room for LENGTH + 1 bytes, and the parts add
+        // up to at most LENGTH.
+        unsafe {
+            ptr::copy_nonoverlapping(part.as_ptr().cast::<c_char>(), buffer.add(offset), part.len());
+            offset += part.len();
+        }
+    }
+    // SAFETY: the last byte is the terminator's.
+    unsafe { *buffer.add(length) = 0 };
+    buffer
+}
+
+/// The bytes of a C string, without its terminator.  A null pointer is the
+/// empty string, which is how the C code treats the environment variables
+/// it reads.
+///
+/// # Safety
+///
+/// STRING must be null or NUL-terminated, and must not be modified or
+/// freed while the result is still in use.
+unsafe fn bytes_of<'a>(string: *const c_char) -> &'a [u8] {
+    if string.is_null() {
+        return b"";
+    }
+    // SAFETY: the caller's contract; the borrow lives as long as the C
+    // string does, which is at least as long as any use here.
+    unsafe { CStr::from_ptr(string).to_bytes() }
+}
+
+/// Does PATH exist?  This is access(2) with F_OK, which is what
+/// search_for_executable asks; it does not care what kind of file it is.
+///
+/// # Safety
+///
+/// PATH must be a NUL-terminated string.
+unsafe fn exists(path: *const c_char) -> bool {
+    // SAFETY: per the contract.
+    unsafe { libc::access(path, libc::F_OK) == 0 }
+}
+
+/// Does PATH exist, according to stat(2)?  This is the test
+/// copied_existing_filename_or_null makes, and it differs from EXISTS in
+/// that it fails for a path whose directory is not searchable.
+///
+/// # Safety
+///
+/// PATH must be a NUL-terminated string.
+unsafe fn stat_succeeds(path: *const c_char) -> bool {
+    let mut status = core::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: per the contract; stat fills in the buffer on success.
+    unsafe { libc::stat(path, status.as_mut_ptr()) == 0 }
+}
+
+/// copied_existing_filename_or_null(): a malloced copy of FILENAME if it
+/// exists, else null.
+///
+/// # Safety
+///
+/// FILENAME must be a NUL-terminated string.
+unsafe fn copied_existing_filename_or_null(filename: *const c_char) -> *mut c_char {
+    if unsafe { stat_succeeds(filename) } { // SAFETY: per the enclosing function's contract.
+        // SAFETY: per the contract.
+        unsafe { concatenate(&[bytes_of(filename)]) }
+    } else {
+        ptr::null_mut()
+    }
+}
+
+/// copied_realpath(): an absolute, malloced copy of PATHNAME, with
+/// symlinks resolved in builds that say so.
+///
+/// # Safety
+///
+/// PATHNAME must be a NUL-terminated string.
+unsafe fn copied_realpath(pathname: *const c_char) -> *mut c_char {
+    let mut buffer = [0u8; PATH_MAX + 1];
+    let source = unsafe { // SAFETY: per the enclosing function's contract.
+        if *pathname.cast::<u8>() != b'/' {
+            // realpath() is not counted on to return an absolute path, so
+            // the current directory is put in front of a relative one.
+            if libc::getcwd(buffer.as_mut_ptr().cast(), PATH_MAX + 1).is_null() {
+                return ptr::null_mut();
+            }
+            let length = buffer.iter().position(|&b| b == 0).unwrap_or(PATH_MAX);
+            // snprintf(buffer + length, ... - length, "/%s", pathname):
+            // truncates rather than overflowing, as the C code does.
+            let name = bytes_of(pathname);
+            let room = PATH_MAX.saturating_sub(length + 1);
+            let copied = name.len().min(room);
+            buffer[length] = b'/';
+            buffer[length + 1..length + 1 + copied].copy_from_slice(&name[..copied]);
+            buffer[length + 1 + copied] = 0;
+            buffer.as_ptr().cast::<c_char>()
+        } else {
+            pathname
+        }
+    };
+    // SAFETY: checked_malloc returns PATH_MAX + 1 usable bytes.
+    let tidy = unsafe { checked_malloc(PATH_MAX + 1) }.cast::<c_char>();
+    if cfg!(lisp_feature_ansi_compliant_load_truename) {
+        // SAFETY: SOURCE is a NUL-terminated path and TIDY has room for
+        // PATH_MAX bytes; realpath reports failure by returning null.
+        if unsafe { libc::realpath(source, tidy) }.is_null() {
+            // SAFETY: per the enclosing function's contract.
+            unsafe { libc::free(tidy.cast()) };
+            return ptr::null_mut();
+        }
+    } else {
+        // LISP_FEATURE_ANSI_COMPLIANT_LOAD_TRUENAME is what makes SBCL
+        // resolve the path at all; without it the name is only made
+        // absolute.
+        let name = unsafe { bytes_of(source) }; // SAFETY: per the enclosing function's contract.
+        debug_assert!(name.len() < PATH_MAX, "the name cannot overflow TIDY");
+        // SAFETY: per the enclosing function's contract.
+        unsafe {
+            ptr::copy_nonoverlapping(name.as_ptr().cast::<c_char>(), tidy, name.len());
+            *tidy.add(name.len()) = 0;
+        }
+    }
+    tidy
+}
+
+/// dir_name(): the directory part of PATH, including its trailing slash,
+/// as a malloced string; null if PATH has no directory part at all.  This
+/// is what turns argv[0] into the place where contribs and the core are
+/// looked for.
+///
+/// # Safety
+///
+/// PATH must be null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dir_name(path: *mut c_char) -> *mut c_char {
+    // A null path is not a mistake: dir_name answers null for it, and the
+    // test suite asks.
+    if path.is_null() {
+        return ptr::null_mut();
+    }
+    // The win32 runtime splits on backslashes instead.
+    let separator = if cfg!(lisp_feature_win32) { b'\\' } else { b'/' };
+    let bytes = unsafe { bytes_of(path) }; // SAFETY: per the enclosing function's contract.
+    match bytes.iter().rposition(|&b| b == separator) {
+        // The slash stays in the result: "/a/b/c" has the directory "/a/b/".
+        // SAFETY: per the enclosing function's contract.
+        Some(slash) => unsafe { concatenate(&[&bytes[..=slash]]) },
+        None => ptr::null_mut(),
+    }
+}
+
+/// The PATH entry at INDEX, split as search_for_executable splits it: on
+/// ':', where an empty entry is a real (empty) entry - the C code turns it
+/// into "/<name>" - but the one after a trailing ':' is not seen at all.
+fn path_entry(path: &[u8], index: usize) -> Option<&[u8]> {
+    let mut entries = path.split(|&b| b == b':');
+    let mut position = 0;
+    loop {
+        let entry = entries.next()?;
+        let last = entries.clone().next().is_none();
+        if position == index {
+            // A trailing ':' leaves an empty final entry that the C loop,
+            // which looks for the next ':' with strchr(), never sees.  An
+            // empty entry anywhere else is a real one.
+            return if last && entry.is_empty() {
+                None
+            } else {
+                Some(entry)
+            };
+        }
+        position += 1;
+    }
+}
+
+/// The first "<PATH entry>/<argv0>" that exists, resolved with
+/// copied_realpath, or null.  The existence test is a parameter so that
+/// the way PATH is split can be tested without a filesystem.
+///
+/// # Safety
+///
+/// ARGV0 must be a NUL-terminated string.
+unsafe fn search_path(
+    argv0: *const c_char,
+    path: &[u8],
+    mut exists: impl FnMut(&[u8]) -> bool,
+) -> *mut c_char {
+    let mut buffer = [0u8; PATH_MAX + 1];
+    let name = unsafe { bytes_of(argv0) }; // SAFETY: per the enclosing function's contract.
+    for index in 0.. {
+        let Some(entry) = path_entry(path, index) else {
+            break;
+        };
+        // snprintf(buffer, ..., "%s/%s", entry, argv0), truncating rather
+        // than overflowing when PATH is nearly a page of characters.
+        let room = PATH_MAX.saturating_sub(entry.len() + 1);
+        let copied = name.len().min(room);
+        buffer[..entry.len()].copy_from_slice(entry);
+        buffer[entry.len()] = b'/';
+        buffer[entry.len() + 1..entry.len() + 1 + copied].copy_from_slice(&name[..copied]);
+        let length = entry.len() + 1 + copied;
+        if exists(&buffer[..length]) {
+            buffer[length] = 0;
+            // SAFETY: the buffer is a NUL-terminated path now.
+            return unsafe { copied_realpath(buffer.as_ptr().cast()) };
+        }
+    }
+    ptr::null_mut()
+}
+
+/// search_for_executable(): where argv[0] names an executable, its
+/// absolute path.  This is only used when os_get_runtime_executable_path()
+/// comes up empty (it reads /proc/self/exe on Linux, which is why the
+/// usual path does not come through here).
+///
+/// # Safety
+///
+/// ARGV0 must be a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn search_for_executable(argv0: *const c_char) -> *mut c_char {
+    debug_assert!(!argv0.is_null(), "argv0 must be non-null");
+    // SAFETY: per the contract.
+    unsafe {
+        let name = bytes_of(argv0);
+        // A slash means it is a path already; if it exists it is the one.
+        if name.contains(&b'/') && exists(argv0) {
+            return copied_realpath(argv0);
+        }
+        // An absolute path that does not exist is not worth searching for.
+        if name.first() == Some(&b'/') {
+            return ptr::null_mut();
+        }
+        // Otherwise look for it under each directory in PATH.
+        let path = libc::getenv(c"PATH".as_ptr());
+        if path.is_null() {
+            return ptr::null_mut();
+        }
+        search_path(argv0, bytes_of(path), |candidate| {
+            let mut terminated = [0u8; PATH_MAX + 1];
+            terminated[..candidate.len()].copy_from_slice(candidate);
+            // SAFETY: TERMINATED is NUL-terminated by its zeroed tail.
+            exists(terminated.as_ptr().cast())
+        })
+    }
+}
+
+/// search_for_core(): the core file to load, as a malloced string, when
+/// the command line did not name one.  See SB-MANUAL:@FINDING-PARTS-OF-SBCL
+/// for the order, which is $SBCL_HOME, then the installed location
+/// relative to the runtime, then next to the runtime, then the current
+/// directory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn search_for_core() -> *mut c_char {
+    const STEM: &[u8] = b"/sbcl.core";
+    // SAFETY: the globals are set by initialize_lisp before it calls this,
+    // and the environment strings are the C library's.
+    unsafe {
+        // $SBCL_HOME has to name an existing directory; note that it is the
+        // value that is checked, not the variable's name.
+        let home_value = libc::getenv(c"SBCL_HOME".as_ptr());
+        let home = bytes_of(home_value);
+        if !home.is_empty() && stat_succeeds(home_value) {
+            let core = copied_existing_filename_or_null(
+                concatenate(&[home, STEM]).cast_const(),
+            );
+            if !core.is_null() {
+                return core;
+            }
+        }
+        let runtime_home = sbcl_runtime_home;
+        debug_assert!(
+            !runtime_home.is_null(),
+            "initialize_lisp sets sbcl_runtime_home before searching"
+        );
+        if !runtime_home.is_null() {
+            let runtime_home = bytes_of(runtime_home);
+            // <sbcl-bin-dir>/../lib/sbcl/sbcl.core
+            let installed = concatenate(&[runtime_home, bytes_of(&raw const libpath), STEM]);
+            let core = copied_existing_filename_or_null(installed.cast_const());
+            if !core.is_null() {
+                return core;
+            }
+            // <sbcl-bin-dir>/sbcl.core
+            let beside = concatenate(&[runtime_home, STEM]);
+            let core = copied_existing_filename_or_null(beside.cast_const());
+            if !core.is_null() {
+                return core;
+            }
+        }
+        // ./sbcl.core
+        copied_existing_filename_or_null(c"sbcl.core".as_ptr())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,6 +1054,74 @@ mod tests {
     fn a_bare_number_is_not_a_size() {
         // SAFETY: as above.
         unsafe { parse_size_arg(c"8XB".as_ptr(), c"--size".as_ptr()) };
+    }
+
+    /// A malloced C string, read back as bytes, and freed.
+    fn c_string_of(bytes: &[u8]) -> *mut c_char {
+        // SAFETY: checked_malloc has no preconditions.
+        let string = unsafe { concatenate(&[bytes]) };
+        assert_eq!(
+            // SAFETY: the pointer is NUL-terminated, as its producer guarantees.
+            unsafe { CStr::from_ptr(string) }.to_bytes(),
+            bytes,
+            "the copy is not the string"
+        );
+        string
+    }
+
+    #[test]
+    fn path_entries_split_on_colons() {
+        assert_eq!(path_entry(b"/a:/b", 0), Some(&b"/a"[..]));
+        assert_eq!(path_entry(b"/a:/b", 1), Some(&b"/b"[..]));
+        assert_eq!(path_entry(b"/a:/b", 2), None);
+        // A trailing colon ends the list: the C loop that splits on
+        // strchr() never reaches the empty entry after it.
+        assert_eq!(path_entry(b"/a:", 0), Some(&b"/a"[..]));
+        assert_eq!(path_entry(b"/a:", 1), None);
+        // An empty entry in the middle is a real one; the C code builds
+        // "/<name>" from it rather than treating it as the current
+        // directory.
+        assert_eq!(path_entry(b"/a::/c", 1), Some(&b""[..]));
+        // An unset or empty PATH has no entries at all.
+        assert_eq!(path_entry(b"", 0), None);
+    }
+
+    #[test]
+    fn dir_name_keeps_the_trailing_slash() {
+        // "/a/b/c" has the directory "/a/b/"; a name with no slash has
+        // none, and dir_name says so with null rather than "".
+        let cases: &[(&[u8], Option<&[u8]>)] = &[
+            (b"/a/b/c", Some(b"/a/b/")),
+            (b"/a", Some(b"/")),
+            (b"/", Some(b"/")),
+            (b"/a/b/", Some(b"/a/b/")),
+            (b"a/b", Some(b"a/")),
+            (b"abc", None),
+            (b"", None),
+        ];
+        for (path, expected) in cases {
+            let path = c_string_of(path);
+            // SAFETY: PATH is a C string.
+            let result = unsafe { dir_name(path) };
+            match expected {
+                None => assert!(result.is_null(), "expected null for {path:?}"),
+                Some(expected) => {
+                    // SAFETY: dir_name returns a NUL-terminated string.
+                    let got = unsafe { CStr::from_ptr(result) }.to_bytes();
+                    assert_eq!(got, *expected, "dir_name of the case above");
+                    // SAFETY: both are malloced by checked_malloc.
+                    unsafe { libc::free(result.cast()) };
+                }
+            }
+            // SAFETY: malloced by checked_malloc.
+            unsafe { libc::free(path.cast()) };
+        }
+    }
+
+    #[test]
+    fn dir_name_of_null_is_null() {
+        // SAFETY: dir_name accepts null.
+        assert!(unsafe { dir_name(ptr::null_mut()) }.is_null());
     }
 
     #[test]

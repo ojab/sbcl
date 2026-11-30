@@ -62,8 +62,12 @@
 
 struct timespec lisp_init_time;
 
-static char libpath[] = "../lib/sbcl";
-char *sbcl_runtime_home;
+/* libpath and sbcl_runtime_home are defined in os-common.c: standalone ldb
+ * links that file but not this one, and the Rust core search
+ * (rs/src/runtime.rs) reads them as well, so they have to be somewhere
+ * both can see. */
+extern char libpath[];
+extern char *sbcl_runtime_home;
 char *sbcl_runtime;
 
 
@@ -71,6 +75,7 @@ char *sbcl_runtime;
  * helper functions for dealing with command line args
  */
 
+#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 static char *
 copied_existing_filename_or_null(char *filename)
 {
@@ -294,6 +299,14 @@ search_for_executable(const char *argv0)
     return NULL;
 }
 #endif /* LISP_FEATURE_WIN32 */
+#endif /* !SBCL_RUST_RUNTIME || WIN32 */
+
+#if defined(SBCL_RUST_RUNTIME) && !defined(LISP_FEATURE_WIN32)
+/* These three come from rs/src/runtime.rs. */
+char *dir_name(char *path);
+char *search_for_core(void);
+char *search_for_executable(const char *argv0);
+#endif
 
 #ifndef SBCL_RUST_RUNTIME
 static size_t
@@ -356,6 +369,7 @@ static void print_environment(int argc, char *argv[], char *envp[])
 #endif /* !SBCL_RUST_RUNTIME */
 
 char * sb_realpath (char *);
+#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 char *dir_name(char *path) {
     if (path == NULL)
         return NULL;
@@ -380,6 +394,7 @@ char *dir_name(char *path) {
         return NULL;
     }
 }
+#endif /* !SBCL_RUST_RUNTIME || WIN32 */
 
 
 struct lisp_startup_options lisp_startup_options;
