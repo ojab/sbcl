@@ -552,6 +552,7 @@ os_protect(os_vm_address_t address, os_vm_size_t length, os_vm_prot_t prot)
  * See https://github.com/torvalds/linux/commit/662df3e5c376
  */
 
+#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 static inline void
 protect_guard_page(void *page, int protect_p, os_vm_prot_t flags, size_t size) {
 #ifdef MADV_GUARD_INSTALL
@@ -622,6 +623,7 @@ DEF_PROTECT_PAGE(alien_stack_guard_page,
 DEF_PROTECT_PAGE(alien_stack_return_guard_page,
                  ALIEN_STACK_RETURN_GUARD_PAGE,
                  OS_VM_PROT_NONE)
+#endif /* !SBCL_RUST_RUNTIME || WIN32 */
 
 #ifdef TRACE_MMAP_SYSCALLS
 FILE* mmgr_debug_logfile;

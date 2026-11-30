@@ -20,8 +20,9 @@ use core::ffi::{c_int, c_uint, c_void};
 use crate::genesis::{BACKEND_PAGE_BYTES, STATIC_SPACE_SIZE};
 use crate::offsets::{
     ALIEN_STACK_SIZE, BINDING_STACK_SIZE, DEFAULT_CONTROL_STACK_SIZE,
-    INSTALL_SIG_MEMORY_FAULT_HANDLER, OFFSET_THREAD__CONTROL_STACK_END,
-    OFFSET_THREAD__CONTROL_STACK_START, OFFSET_THREAD__BINDING_STACK_START, OFFSET_THREAD__NEXT,
+    INSTALL_SIG_MEMORY_FAULT_HANDLER, MADV_GUARD_INSTALL, MADV_GUARD_REMOVE,
+    OFFSET_THREAD__ALIEN_STACK_START, OFFSET_THREAD__BINDING_STACK_START,
+    OFFSET_THREAD__CONTROL_STACK_END, OFFSET_THREAD__CONTROL_STACK_START, OFFSET_THREAD__NEXT,
 };
 use crate::support::{Lispobj, immobile_space_p, lose_size};
 
@@ -77,6 +78,10 @@ unsafe extern "C" {
     #[cfg(lisp_feature_darwin_jit)]
     static STATIC_CODE_SPACE_END: usize;
     static all_threads: *mut c_void;
+    // os_protect stays in C: it holds the software-card-marks assertion,
+    // which needs gc.h's find_page_index (a static inline), and it goes
+    // through sys_mmap.inc's sbcl_mprotect.
+    fn os_protect(address: *mut c_void, length: usize, prot: c_int);
 }
 
 /// sb_query_os_page_size(): ask the OS what its page size is.  Called once
@@ -255,9 +260,332 @@ pub extern "C" fn os_set_errno(new_errno: c_int) {
     crate::support::set_errno(new_errno);
 }
 
+/// The page sizes a thread's guards are computed from: thread.h's
+/// STACK_GUARD_SIZE is os_vm_page_size, and the guards' own sizes are either
+/// that or what the OS reports.
+struct PageSizes {
+    vm: usize,
+    os: usize,
+}
+
+impl PageSizes {
+    /// # Safety
+    ///
+    /// Reads the two globals; callers must not be racing a write of them
+    /// (only startup sets them).
+    unsafe fn of() -> Self {
+        // SAFETY: per the contract.
+        unsafe {
+            PageSizes {
+                vm: os_vm_page_size,
+                os: os_reported_page_size as usize,
+            }
+        }
+    }
+}
+
+/// The parts of a thread's layout that thread.h's guard page macros read.
+struct Stacks {
+    control_start: usize,
+    control_end: usize,
+    binding_start: usize,
+    alien_start: usize,
+}
+
+impl Stacks {
+    /// # Safety
+    ///
+    /// THREAD must be a live thread.
+    unsafe fn of(thread: *mut c_void) -> Self {
+        // The stack fields are `lispobj *`, i.e. plain pointers.
+        /// # Safety
+        ///
+        /// THREAD must be live and OFFSET a `lispobj *` field of it.
+        unsafe fn field(thread: *mut c_void, offset: usize) -> usize {
+            // SAFETY: the caller's contract says this is a live thread.
+            unsafe { *thread_field::<*mut Lispobj>(thread, offset) as usize }
+        }
+        // SAFETY: the fields are read per the contract; the caller holds
+        // (or is) the thread.
+        unsafe {
+            Stacks {
+                control_start: field(thread, OFFSET_THREAD__CONTROL_STACK_START),
+                control_end: field(thread, OFFSET_THREAD__CONTROL_STACK_END),
+                binding_start: field(thread, OFFSET_THREAD__BINDING_STACK_START),
+                alien_start: field(thread, OFFSET_THREAD__ALIEN_STACK_START),
+            }
+        }
+    }
+}
+
+/// Which way a stack grows.  thread.h selects the control stack's guard
+/// addresses with LISP_FEATURE_STACK_GROWS_DOWNWARD_NOT_UPWARD; this is that
+/// choice as a value, so both branches can be tested on either platform.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Growth {
+    Downward,
+    Upward,
+}
+
+/// The direction this runtime was built for.
+const GROWTH: Growth = if cfg!(lisp_feature_stack_grows_downward_not_upward) {
+    Growth::Downward
+} else {
+    Growth::Upward
+};
+
+/// A thread's guard pages, named as thread.h names them.  Each one is a
+/// single page, protected with either PROT_NONE or (for the control stack's
+/// return guard) PROT_READ.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Guard {
+    ControlStackHard,
+    ControlStackSoft,
+    ControlStackReturn,
+    BindingStackHard,
+    BindingStackSoft,
+    BindingStackReturn,
+    AlienStackHard,
+    AlienStackSoft,
+    AlienStackReturn,
+}
+
+impl Guard {
+    /// The byte address of this guard page, as thread.h computes it.  (Not
+    /// `pub`: the tests are the only other user.)  The
+    /// control stack's guards depend on which way the stack grows; the
+    /// binding stack's are the top three pages of its region (it grows up)
+    /// and the alien stack's are its first three (it grows up too).
+    fn address(self, growth: Growth, stacks: &Stacks, pages: &PageSizes) -> usize {
+        let control_hard = match growth {
+            Growth::Downward => stacks.control_start,
+            Growth::Upward => stacks.control_end - pages.os,
+        };
+        let control_soft = match growth {
+            Growth::Downward => control_hard + pages.os,
+            Growth::Upward => control_hard - pages.vm,
+        };
+        let control_return = match growth {
+            Growth::Downward => control_soft + pages.vm,
+            Growth::Upward => control_soft - pages.vm,
+        };
+        let binding_hard = stacks.binding_start + BINDING_STACK_SIZE - pages.os;
+        let binding_soft = binding_hard - pages.os;
+        let alien_hard = stacks.alien_start;
+        let alien_soft = alien_hard + pages.os;
+        match self {
+            Guard::ControlStackHard => control_hard,
+            Guard::ControlStackSoft => control_soft,
+            Guard::ControlStackReturn => control_return,
+            Guard::BindingStackHard => binding_hard,
+            Guard::BindingStackSoft => binding_soft,
+            Guard::BindingStackReturn => binding_soft - pages.os,
+            Guard::AlienStackHard => alien_hard,
+            Guard::AlienStackSoft => alien_soft,
+            Guard::AlienStackReturn => alien_soft + pages.os,
+        }
+    }
+
+    /// How much of the guard is protected: the control stack's soft and
+    /// return guards cover a whole runtime page, because that is how large a
+    /// dynamic-extent vector may be without probing the stack; the rest use
+    /// the OS's page size.
+    fn size(self, pages: &PageSizes) -> usize {
+        match self {
+            Guard::ControlStackSoft | Guard::ControlStackReturn => pages.vm,
+            _ => pages.os,
+        }
+    }
+
+    /// The protection the guard asks for: everything but the control stack's
+    /// return guard, which is left readable so that a stack probe can tell
+    /// how far it got.
+    fn flags(self) -> c_int {
+        match self {
+            Guard::ControlStackReturn => libc::PROT_READ,
+            _ => libc::PROT_NONE,
+        }
+    }
+}
+
+/// protect_guard_page(): take a page's protection away, or give it back.
+/// madvise is better than mprotect where it is available: it marks pages
+/// non-present without splitting the mapping, so a thread's stacks stay one
+/// VMA instead of being broken up by their guards.
+///
+/// # Safety
+///
+/// PAGE must be page-aligned and SIZE a whole number of pages inside one
+/// mapping.
+unsafe fn protect_guard_page(page: usize, protect_p: bool, flags: c_int, size: usize) {
+    debug_assert!(page != 0, "no guard page");
+    debug_assert!(size != 0, "an empty guard is no guard");
+    if flags == libc::PROT_NONE {
+        // MADV_GUARD_* are Linux 6.13's; rs-offsets.c writes 0 when the
+        // headers do not have them, and madvise never takes 0 as an advice.
+        let advice = if protect_p {
+            MADV_GUARD_INSTALL
+        } else {
+            MADV_GUARD_REMOVE
+        };
+        if advice != 0 {
+            // SAFETY: madvise has no preconditions beyond a valid range; a
+            // failure (an old kernel, say) just means falling back.
+            if unsafe { libc::madvise(page as *mut c_void, size, advice as c_int) } == 0 {
+                return;
+            }
+        }
+    }
+    let prot = if protect_p {
+        flags
+    } else {
+        libc::PROT_READ | libc::PROT_WRITE
+    };
+    // SAFETY: as above, and os_protect reports its own failures.
+    unsafe { os_protect(page as *mut c_void, size, prot) }
+}
+
+/// Protect or deprotect one of THREAD's guard pages.
+///
+/// # Safety
+///
+/// THREAD must be a live thread, and on a build where the C stack is the
+/// control stack there are no control stack guards to move.
+unsafe fn protect(guard: Guard, protect_p: bool, thread: *mut c_void) {
+    debug_assert!(!thread.is_null(), "guard pages belong to a thread");
+    let stacks = unsafe { Stacks::of(thread) }; // SAFETY: per the enclosing function's contract.
+    let pages = unsafe { PageSizes::of() }; // SAFETY: per the enclosing function's contract.
+    let address = guard.address(GROWTH, &stacks, &pages);
+    // SAFETY: per the contract.
+    unsafe { protect_guard_page(address, protect_p, guard.flags(), guard.size(&pages)) }
+}
+
+/// The nine entry points, called from alloc.c, gencgc.c, gc-common.c and
+/// interrupt.c.
+macro_rules! guard_page_functions {
+    ($($name:ident => $guard:ident),* $(,)?) => {
+        $(
+            /// # Safety
+            ///
+            /// THREAD must be a live thread.
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name(protect_p: c_int, thread: *mut c_void) {
+                // SAFETY: per the contract.
+                unsafe { protect(Guard::$guard, protect_p != 0, thread) }
+            }
+        )*
+    };
+}
+
+guard_page_functions! {
+    protect_control_stack_hard_guard_page => ControlStackHard,
+    protect_control_stack_guard_page => ControlStackSoft,
+    protect_control_stack_return_guard_page => ControlStackReturn,
+    protect_binding_stack_hard_guard_page => BindingStackHard,
+    protect_binding_stack_guard_page => BindingStackSoft,
+    protect_binding_stack_return_guard_page => BindingStackReturn,
+    protect_alien_stack_hard_guard_page => AlienStackHard,
+    protect_alien_stack_guard_page => AlienStackSoft,
+    protect_alien_stack_return_guard_page => AlienStackReturn,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A layout with the sizes a real x86-64 thread has, so the arithmetic
+    /// below can be read against thread.h's macros.
+    fn layout() -> (Stacks, PageSizes) {
+        (
+            Stacks {
+                control_start: 0x1000_0000,
+                control_end: 0x1020_0000, // 2MiB up
+                binding_start: 0x1020_0000, // right above the control stack
+                alien_start: 0x1030_0000,   // 1MiB up
+            },
+            PageSizes {
+                vm: 0x8000,
+                os: 0x1000,
+            },
+        )
+    }
+
+    #[test]
+    fn a_downward_stack_is_guarded_below_its_start() {
+        let (stacks, pages) = layout();
+        let address = |guard: Guard| guard.address(Growth::Downward, &stacks, &pages);
+        // The hard guard is the low end of the stack, the soft guard one OS
+        // page above it, and the return guard one runtime page above that.
+        assert_eq!(address(Guard::ControlStackHard), 0x1000_0000);
+        assert_eq!(address(Guard::ControlStackSoft), 0x1000_1000);
+        assert_eq!(address(Guard::ControlStackReturn), 0x1000_9000);
+    }
+
+    #[test]
+    fn an_upward_stack_is_guarded_below_its_end() {
+        let (stacks, pages) = layout();
+        let address = |guard: Guard| guard.address(Growth::Upward, &stacks, &pages);
+        assert_eq!(address(Guard::ControlStackHard), 0x101f_f000);
+        assert_eq!(address(Guard::ControlStackSoft), 0x101f_7000);
+        assert_eq!(address(Guard::ControlStackReturn), 0x101e_f000);
+    }
+
+    #[test]
+    fn the_binding_and_alien_stacks_are_guarded_the_same_way_either_direction() {
+        let (stacks, pages) = layout();
+        for growth in [Growth::Downward, Growth::Upward] {
+            let address = |guard: Guard| guard.address(growth, &stacks, &pages);
+            // The binding stack grows up, so its guards are the top three
+            // pages of its 1MiB region, below its end.
+            let end = stacks.binding_start + BINDING_STACK_SIZE;
+            assert_eq!(address(Guard::BindingStackHard), end - pages.os);
+            assert_eq!(address(Guard::BindingStackSoft), end - 2 * pages.os);
+            assert_eq!(address(Guard::BindingStackReturn), end - 3 * pages.os);
+            // The alien stack's are its first three pages.
+            assert_eq!(address(Guard::AlienStackHard), stacks.alien_start);
+            assert_eq!(address(Guard::AlienStackSoft), stacks.alien_start + pages.os);
+            assert_eq!(address(Guard::AlienStackReturn), stacks.alien_start + 2 * pages.os);
+        }
+    }
+
+    #[test]
+    fn only_the_control_stacks_soft_and_return_guards_are_a_runtime_page_long() {
+        let (_, pages) = layout();
+        for guard in [
+            Guard::ControlStackSoft,
+            Guard::ControlStackReturn,
+        ] {
+            assert_eq!(guard.size(&pages), pages.vm);
+        }
+        for guard in [
+            Guard::ControlStackHard,
+            Guard::BindingStackHard,
+            Guard::BindingStackSoft,
+            Guard::BindingStackReturn,
+            Guard::AlienStackHard,
+            Guard::AlienStackSoft,
+            Guard::AlienStackReturn,
+        ] {
+            assert_eq!(guard.size(&pages), pages.os);
+        }
+    }
+
+    #[test]
+    fn only_the_control_stacks_return_guard_stays_readable() {
+        for guard in [
+            Guard::ControlStackHard,
+            Guard::ControlStackSoft,
+            Guard::BindingStackHard,
+            Guard::BindingStackSoft,
+            Guard::BindingStackReturn,
+            Guard::AlienStackHard,
+            Guard::AlienStackSoft,
+            Guard::AlienStackReturn,
+        ] {
+            assert_eq!(guard.flags(), libc::PROT_NONE);
+        }
+        assert_eq!(Guard::ControlStackReturn.flags(), libc::PROT_READ);
+    }
 
     #[test]
     fn the_sizes_start_where_the_c_macros_say() {

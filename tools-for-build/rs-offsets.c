@@ -29,6 +29,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <sys/mman.h> /* MADV_GUARD_INSTALL, where the kernel has it */
 
 #include "genesis/sbcl.h"
 #include "genesis/brothertree.h"
@@ -79,7 +80,19 @@ int main(void)
 #endif
     OFFSET(thread, control_stack_start);
     OFFSET(thread, control_stack_end);
+    OFFSET(thread, alien_stack_start); /* binding_stack_start is above */
     OFFSET(thread, next);
+
+    /* os-common.c's guard pages: madvise is preferred over mprotect, but
+     * only if the headers know the advice, so whether they do is a build
+     * fact.  0 means "not defined" - madvise never takes 0 as an advice. */
+#ifdef MADV_GUARD_INSTALL
+    printf("#define RUST_MADV_GUARD_INSTALL %d\n", MADV_GUARD_INSTALL);
+    printf("#define RUST_MADV_GUARD_REMOVE %d\n", MADV_GUARD_REMOVE);
+#else
+    printf("#define RUST_MADV_GUARD_INSTALL 0\n");
+    printf("#define RUST_MADV_GUARD_REMOVE 0\n");
+#endif
 
     /* funcall.c, on builds whose control stack is not the C stack: the
      * arguments are pushed where this thread's control_stack_pointer
