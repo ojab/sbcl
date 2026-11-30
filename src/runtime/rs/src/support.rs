@@ -17,6 +17,8 @@ unsafe extern "C" {
 pub type Lispobj = usize;
 
 pub const N_WORD_BYTES: usize = core::mem::size_of::<usize>();
+/// How many bits a bitmap word holds.
+pub const N_WORD_BITS: u32 = (N_WORD_BYTES * 8) as u32;
 /// log2(N_WORD_BYTES): shift amount for word-indexed access.
 pub const WORD_SHIFT: u32 = N_WORD_BYTES.trailing_zeros();
 
@@ -141,6 +143,89 @@ pub fn native_pointer(obj: Lispobj) -> *const u8 {
     (obj & !(LOWTAG_MASK as Lispobj)) as *const u8
 }
 
+/// forwarding_pointer_p(): has the object at PTR already been moved?
+///
+/// # Safety
+///
+/// PTR must point at an object header.
+pub unsafe fn forwarding_pointer_p(ptr: *const u8) -> bool {
+    // SAFETY: per the contract.  On 64-bit little-endian targets only the
+    // first byte is examined: the upper bytes may hold the original size.
+    unsafe { *ptr == 1 }
+}
+
+/// forwarding_pointer_value(): where the object at PTR was moved to.
+///
+/// # Safety
+///
+/// PTR must be a forwarded object.
+pub unsafe fn forwarding_pointer_value(ptr: *const u8) -> Lispobj {
+    debug_assert!(
+        // SAFETY: per the enclosing function's contract.
+        unsafe { forwarding_pointer_p(ptr) },
+        "only a forwarded object has a new address"
+    );
+    // SAFETY: per the contract; the new address follows the marker.
+    unsafe { *ptr.add(N_WORD_BYTES).cast::<Lispobj>() }
+}
+
+/// set_forwarding_pointer(): record that the object at PTR moved to NEW.
+///
+/// # Safety
+///
+/// PTR must point at an object header that is writable, and NEW must be
+/// the tagged address of its copy.
+pub unsafe fn set_forwarding_pointer(ptr: *mut u8, new: Lispobj) {
+    debug_assert!(is_lisp_pointer(new), "the copy must be tagged");
+    // SAFETY: per the contract.
+    unsafe {
+        // The object may already be forwarded; stomping is fine, as the C
+        // code explains, because code can be forwarded via any pointer into
+        // it.
+        *ptr = 1;
+        *ptr.add(N_WORD_BYTES).cast::<Lispobj>() = new;
+    }
+}
+
+/// is_cons_half(): could WORD be either half of a cons?  The more
+/// stringent of the two tests, for words that are only potentially the
+/// start of an object.
+pub fn is_cons_half(word: Lispobj) -> bool {
+    if fixnump(word) || is_lisp_pointer(word) {
+        return true;
+    }
+    let widetag = header_widetag(word);
+    // Widening here is what C does with an int compared against widetags.
+    widetag == crate::genesis::CHARACTER_WIDETAG
+        || (N_WORD_BYTES == 8 && widetag == crate::genesis::SINGLE_FLOAT_WIDETAG)
+        || widetag == crate::genesis::UNBOUND_MARKER_WIDETAG
+}
+
+/// instanceoid_length(): the payload length of an instance or funcallable
+/// instance, in words.  (instance.inc)
+pub fn instanceoid_length(header: Lispobj) -> isize {
+    const FUNINSTANCE_SELECTOR_BIT: usize = 1 << 2;
+    if header & FUNINSTANCE_SELECTOR_BIT != 0 {
+        // A funcallable instance keeps a short header: the length is the
+        // rest of the header word, masked to the short-header width.
+        ((header >> crate::genesis::N_WIDETAG_BITS) & crate::genesis::SHORT_HEADER_MAX_WORDS as usize)
+            as isize
+    } else {
+        instance_length(header)
+    }
+}
+
+/// instance_length(): the physical length of an instance, in words.
+/// (instance.inc)
+pub fn instance_length(header: Lispobj) -> isize {
+    // Byte 3 of the header holds the immobile generation and visited bit,
+    // and an odd payload in hashed-and-moved state leaves an extra word.
+    let extra = ((header as u32 >> 10) & ((header as u32) >> 9) & 1) as isize;
+    (((header as u32) >> crate::genesis::INSTANCE_LENGTH_SHIFT
+        & crate::genesis::INSTANCE_LENGTH_MASK) as isize)
+        + extra
+}
+
 /// follow_fp(): the newspace copy if PTR is already forwarded.
 ///
 /// # Safety
@@ -152,10 +237,8 @@ pub unsafe fn follow_fp(ptr: Lispobj) -> Lispobj {
     // SAFETY: per the contract.
     unsafe {
         let native = native_pointer(ptr);
-        // On 64-bit little-endian targets only the first byte is examined:
-        // the upper bytes may hold the original object size.
-        if *native == 1 {
-            *native.add(N_WORD_BYTES).cast::<Lispobj>()
+        if forwarding_pointer_p(native) {
+            forwarding_pointer_value(native)
         } else {
             ptr
         }
@@ -194,6 +277,108 @@ pub unsafe fn layout_depth2_id(layout: *const u8) -> i32 {
 pub unsafe fn instance_layout(obj: *const u8) -> Lispobj {
     // SAFETY: per the contract.
     unsafe { *obj.add(4).cast::<u32>() as Lispobj }
+}
+
+/// The next object after WHERE in [.., LIMIT), or null at the end.  This
+/// is gencgc's next_object(): sizes are in words.
+pub fn next_object(where_: *mut Lispobj, nwords: usize, limit: *mut Lispobj) -> *mut Lispobj {
+    debug_assert!(!where_.is_null() && !limit.is_null(), "range must be non-null");
+    debug_assert!(
+        where_ as usize <= limit as usize,
+        "the range must be walked forwards"
+    );
+    let next = where_.wrapping_add(nwords);
+    if next as usize >= limit as usize {
+        core::ptr::null_mut()
+    } else {
+        next
+    }
+}
+
+/// The layout id vector has room for this many ids before the bitmap
+/// starts later; see get_layout_bitmap in instance.inc.
+const LAYOUT_ID_VECTOR_FIXED_CAPACITY: isize = 7;
+
+/// The layout bitmap: a pointer map at the end of a layout, one bit per
+/// instance slot.  (get_layout_bitmap in instance.inc.)
+///
+/// # Safety
+///
+/// LAYOUT must point at a struct layout.
+pub unsafe fn layout_bitmap(layout: *const u8) -> (*const isize, u32) {
+    debug_assert!(!layout.is_null(), "layout must be non-null");
+    // SAFETY: per the contract.
+    let flags = unsafe { *layout.add(crate::offsets::OFFSET_LAYOUT__SW_FLAGS).cast::<isize>() };
+    // Depthoid is in the upper half of the flags, as a fixnum.
+    let depthoid = flags >> (32 + N_FIXNUM_TAG_BITS);
+    let extra_id_words = if depthoid > LAYOUT_ID_VECTOR_FIXED_CAPACITY {
+        // ALIGN_UP(depthoid - capacity, 2) / 2: rounded up to an even
+        // count of id words.
+        ((depthoid - LAYOUT_ID_VECTOR_FIXED_CAPACITY + 1) & !1) / 2
+    } else {
+        0
+    };
+    // The two bits for stable address-based hashing are never set in a
+    // layout, so the baseline payload is the layout minus its header.
+    const BASELINE_PAYLOAD_WORDS: isize = (crate::offsets::SIZEOF_LAYOUT / N_WORD_BYTES) as isize - 1;
+    // SAFETY: a layout's header word.
+    let header = unsafe { *layout.cast::<Lispobj>() };
+    let payload_words = ((header >> crate::genesis::INSTANCE_LENGTH_SHIFT) & crate::genesis::INSTANCE_LENGTH_MASK as usize) as isize;
+    // SAFETY: the bitmap follows the layout and any id words.
+    let bits = unsafe { layout.add(crate::offsets::SIZEOF_LAYOUT).cast::<isize>().offset(extra_id_words) };
+    let nwords = payload_words - BASELINE_PAYLOAD_WORDS - extra_id_words;
+    // NWORDS may be 0 for a layout whose instances have no slots; the
+    // walk then asks about no slots either.
+    debug_assert!(
+        nwords >= 0,
+        "a layout's payload cannot be smaller than the layout itself"
+    );
+    (bits, nwords as u32)
+}
+
+/// bitmap_logbitp(): is the INDEXth bit of BITMAP set?  Slots past the
+/// end are all boxed, which the C code signals with a negative last word.
+///
+/// # Safety
+///
+/// BITS must point at NWORDS words.
+pub unsafe fn bitmap_logbitp(index: usize, bits: *const isize, nwords: u32) -> bool {
+    debug_assert!(!bits.is_null(), "bitmap must be non-null");
+    // The caller only asks about an instance that has slots, which means
+    // the layout had at least one bitmap word.
+    debug_assert!(nwords > 0, "bitmap must cover at least one word");
+    let word_index = index / N_WORD_BITS as usize;
+    let bit_index = index % N_WORD_BITS as usize;
+    // SAFETY: per the contract.
+    unsafe {
+        if word_index >= nwords as usize {
+            return *bits.add(nwords as usize - 1) < 0;
+        }
+        (*bits.add(word_index) >> bit_index) & 1 != 0
+    }
+}
+
+/// code_header_words(): the size of a code object, in words.
+///
+/// # Safety
+///
+/// CODE must point at a code header.
+pub unsafe fn code_header_words(code: *const u8) -> usize {
+    debug_assert!(!code.is_null(), "code must be non-null");
+    // SAFETY: per the contract.
+    let boxed_size = unsafe { *code.add(crate::offsets::OFFSET_CODE__BOXED_SIZE).cast::<Lispobj>() };
+    (boxed_size & 0xFFFF_FFFF) >> WORD_SHIFT
+}
+
+/// leaf_obj_widetag_p(): an object with no pointers to follow.
+pub fn leaf_obj_widetag_p(widetag: u32) -> bool {
+    (crate::offsets::LEAF_OBJ_WIDETAG_MASK >> (widetag >> 2)) & 1 != 0
+}
+
+/// instanceoid_widetag_p(): an instance or a funcallable instance.
+pub fn instanceoid_widetag_p(widetag: u32) -> bool {
+    // These two widetags differ in the selector bit; see instance.inc.
+    (widetag | (1 << 2)) == crate::genesis::FUNCALLABLE_INSTANCE_WIDETAG
 }
 
 /// The widetag stored in an object header.  OBJ must point at the

@@ -17,7 +17,7 @@ use core::ffi::c_char;
 use crate::genesis::{
     ARRAY_FLAGS_POSITION, BIGNUM_WIDETAG, GENCGC_PAGE_BYTES, CODE_HEADER_WIDETAG, COMPLEX_DOUBLE_FLOAT_WIDETAG,
     COMPLEX_RATIONAL_WIDETAG, COMPLEX_SINGLE_FLOAT_WIDETAG, DOUBLE_FLOAT_WIDETAG,
-    FUNCALLABLE_INSTANCE_WIDETAG, INSTANCE_LENGTH_MASK, INSTANCE_LENGTH_SHIFT, LOWTAG_MASK,
+    LOWTAG_MASK,
     N_FIXNUM_TAG_BITS, OTHER_POINTER_LOWTAG, RATIO_WIDETAG, SIMPLE_BASE_STRING_WIDETAG,
     SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, VECTOR_SHAREABLE, VECTOR_SHAREABLE_NONSTD,
     WIDETAG_MASK,
@@ -30,20 +30,12 @@ use crate::hopscotch::{
     HOPSCOTCH_VECTOR_HASH, HopscotchTable, hopscotch_create, hopscotch_destroy, hopscotch_get,
     hopscotch_insert,
 };
-use crate::offsets::{
-    OFFSET_CODE__BOXED_SIZE, OFFSET_LAYOUT__SW_FLAGS, OFFSET_SYMBOL__NAME, SIZEOF_LAYOUT,
-};
+use crate::offsets::OFFSET_SYMBOL__NAME;
 use crate::support::{
-    Lispobj, N_WORD_BYTES, WORD_SHIFT, fixnump, header_widetag, instance_layout, lose,
-    native_pointer, nil, object_words, widetag_of,
+    Lispobj, N_WORD_BYTES, bitmap_logbitp, code_header_words, fixnump, header_widetag,
+    instance_layout, instanceoid_widetag_p, layout_bitmap, leaf_obj_widetag_p, lose,
+    native_pointer, next_object, nil, object_words, widetag_of,
 };
-
-/// The layout id vector has room for this many ids before the bitmap
-/// starts later; see get_layout_bitmap in instance.inc.
-const LAYOUT_ID_VECTOR_FIXED_CAPACITY: isize = 7;
-
-/// N_WORD_BITS: how many bits a bitmap word holds.
-const N_WORD_BITS: u32 = (N_WORD_BYTES * 8) as u32;
 
 unsafe extern "C" {
     // globals.h: the space boundaries the walk covers.
@@ -97,10 +89,6 @@ fn is_header(word: Lispobj) -> bool {
     unsafe { widetag_lowtag[word & WIDETAG_MASK as usize] & 0x80 != 0 }
 }
 
-/// leaf_obj_widetag_p(): an object with no pointers to follow.
-fn leaf_obj_widetag_p(widetag: u32) -> bool {
-    (crate::offsets::LEAF_OBJ_WIDETAG_MASK >> (widetag >> 2)) & 1 != 0
-}
 
 /// specialized_vector_widetag_p(): a vector of something other than
 /// T, i.e. one whose elements are not all pointers.
@@ -108,11 +96,6 @@ fn specialized_vector_widetag_p(widetag: u32) -> bool {
     (crate::offsets::SPECIALIZED_VECTOR_WIDETAG_MASK >> (widetag >> 2)) & 1 != 0
 }
 
-/// instanceoid_widetag_p(): an instance or a funcallable instance.
-fn instanceoid_widetag_p(widetag: u32) -> bool {
-    // These two widetags differ in the selector bit; see instance.inc.
-    (widetag | (1 << 2)) == FUNCALLABLE_INSTANCE_WIDETAG
-}
 
 /// find_page_index(): the index of the page holding ADDR, or -1 (gc.h).
 fn find_page_index(addr: *const u8) -> i32 {
@@ -224,92 +207,9 @@ unsafe fn vector_length(v: *const u8) -> usize {
     (unsafe { *v.add(N_WORD_BYTES).cast::<isize>() } >> N_FIXNUM_TAG_BITS) as usize
 }
 
-/// The next object after WHERE in [.., LIMIT), or null at the end.  This
-/// is gencgc's next_object(): sizes are in words.
-fn next_object(where_: *mut Lispobj, nwords: usize, limit: *mut Lispobj) -> *mut Lispobj {
-    debug_assert!(!where_.is_null() && !limit.is_null(), "range must be non-null");
-    debug_assert!(
-        where_ as usize <= limit as usize,
-        "the range must be walked forwards"
-    );
-    let next = where_.wrapping_add(nwords);
-    if next as usize >= limit as usize {
-        core::ptr::null_mut()
-    } else {
-        next
-    }
-}
 
-/// The layout bitmap: a pointer map at the end of a layout, one bit per
-/// instance slot.  (get_layout_bitmap in instance.inc.)
-///
-/// # Safety
-///
-/// LAYOUT must point at a struct layout.
-unsafe fn layout_bitmap(layout: *const u8) -> (*const isize, u32) {
-    debug_assert!(!layout.is_null(), "layout must be non-null");
-    // SAFETY: per the contract.
-    let flags = unsafe { *layout.add(OFFSET_LAYOUT__SW_FLAGS).cast::<isize>() };
-    // Depthoid is in the upper half of the flags, as a fixnum.
-    let depthoid = flags >> (32 + N_FIXNUM_TAG_BITS);
-    let extra_id_words = if depthoid > LAYOUT_ID_VECTOR_FIXED_CAPACITY {
-        // ALIGN_UP(depthoid - capacity, 2) / 2: rounded up to an even
-        // count of id words.
-        ((depthoid - LAYOUT_ID_VECTOR_FIXED_CAPACITY + 1) & !1) / 2
-    } else {
-        0
-    };
-    // The two bits for stable address-based hashing are never set in a
-    // layout, so the baseline payload is the layout minus its header.
-    const BASELINE_PAYLOAD_WORDS: isize = (SIZEOF_LAYOUT / N_WORD_BYTES) as isize - 1;
-    // SAFETY: a layout's header word.
-    let header = unsafe { *layout.cast::<Lispobj>() };
-    let payload_words = ((header >> INSTANCE_LENGTH_SHIFT) & INSTANCE_LENGTH_MASK as usize) as isize;
-    // SAFETY: the bitmap follows the layout and any id words.
-    let bits = unsafe { layout.add(SIZEOF_LAYOUT).cast::<isize>().offset(extra_id_words) };
-    let nwords = payload_words - BASELINE_PAYLOAD_WORDS - extra_id_words;
-    // NWORDS may be 0 for a layout whose instances have no slots; the
-    // walk then asks about no slots either.
-    debug_assert!(
-        nwords >= 0,
-        "a layout's payload cannot be smaller than the layout itself"
-    );
-    (bits, nwords as u32)
-}
 
-/// bitmap_logbitp(): is the INDEXth bit of BITMAP set?  Slots past the
-/// end are all boxed, which the C code signals with a negative last word.
-///
-/// # Safety
-///
-/// BITS must point at NWORDS words.
-unsafe fn bitmap_logbitp(index: usize, bits: *const isize, nwords: u32) -> bool {
-    debug_assert!(!bits.is_null(), "bitmap must be non-null");
-    // The caller only asks about an instance that has slots, which means
-    // the layout had at least one bitmap word.
-    debug_assert!(nwords > 0, "bitmap must cover at least one word");
-    let word_index = index / N_WORD_BITS as usize;
-    let bit_index = index % N_WORD_BITS as usize;
-    // SAFETY: per the contract.
-    unsafe {
-        if word_index >= nwords as usize {
-            return *bits.add(nwords as usize - 1) < 0;
-        }
-        (*bits.add(word_index) >> bit_index) & 1 != 0
-    }
-}
 
-/// code_header_words(): the size of a code object, in words.
-///
-/// # Safety
-///
-/// CODE must point at a code header.
-unsafe fn code_header_words(code: *const u8) -> usize {
-    debug_assert!(!code.is_null(), "code must be non-null");
-    // SAFETY: per the contract.
-    let boxed_size = unsafe { *code.add(OFFSET_CODE__BOXED_SIZE).cast::<Lispobj>() };
-    (boxed_size & 0xFFFF_FFFF) >> WORD_SHIFT
-}
 
 /// coalesce_obj(): replace the object at WHERE with an equal one already
 /// seen, or record it in HT.

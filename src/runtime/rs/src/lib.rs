@@ -13,6 +13,7 @@
 /// build.rs.
 mod genesis {
     #![allow(dead_code)] // not every module needs every constant
+    #![allow(non_upper_case_globals)] // genesis names some flags like Lisp
     include!(concat!(env!("OUT_DIR"), "/genesis.rs"));
 }
 
@@ -45,6 +46,8 @@ mod runtime;
 mod run_program;
 mod sc_offset;
 mod search;
+#[cfg(not(lisp_feature_darwin_jit))]
+mod stringspace;
 mod var_io;
 mod vars;
 // var-io.c's ZSTD half; only compiled with sb-core-compression.

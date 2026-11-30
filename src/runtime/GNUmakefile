@@ -125,6 +125,11 @@ RUST_OFFSETS_H = ../../output/rust-offsets.h
 RUST_OFFSETS_TOOL = ../../tools-for-build/rs-offsets
 RUST_PORTED_SRC = murmur_hash.c math.c hopscotch.c hopscotch-objhash.c \
 	var-io-codec.c parse-tokens.c search.c coalesce.c sc-offset.c vars.c
+ifndef LISP_FEATURE_DARWIN_JIT
+# stringspace.c's Darwin/JIT variant is empty functions plus no
+# test_dirty_all_gc_cards at all; the Rust module covers only the real one.
+RUST_PORTED_SRC += stringspace.c
+endif
 ifdef LISP_FEATURE_SB_THREAD
 # Only the threaded variant of dynbind.c is ported; the single-threaded
 # build keeps the C file.

@@ -180,6 +180,19 @@ fn main() {
         "VECTOR_SHAREABLE",
         "VECTOR_SHAREABLE_NONSTD",
         "ARRAY_FLAGS_POSITION",
+        "CHARACTER_WIDETAG",
+        "SHORT_HEADER_MAX_WORDS",
+        "READ_ONLY_CORE_SPACE_ID",
+        "BACKEND_PAGE_BYTES",
+        "SAP_SIZE",
+        "SAP_WIDETAG",
+        "INSTANCE_DATA_START",
+        "IMMOBILE_CARD_BYTES",
+        "FILLER_WIDETAG",
+        "COMPLEX_BASE_STRING_WIDETAG",
+        "SIMPLE_ARRAY_NIL_WIDETAG",
+        "flag_VectorAddrHashing",
+        "FDEFN_WIDETAG",
     ] {
         let val = find_define(&text, name)
             .unwrap_or_else(|| panic!("{} not found in {}", name, HEADER));
@@ -266,6 +279,8 @@ fn main() {
         "LISP_FEATURE_TLS_LOAD_INDIRECT",
         "LISP_FEATURE_SB_LDB",
         "LISP_FEATURE_X86_64",
+        "LISP_FEATURE_DARWIN_JIT",
+        "LISP_FEATURE_SOFT_CARD_MARKS",
         "LISP_FEATURE_C_STACK_IS_CONTROL_STACK",
         "LISP_FEATURE_ARM64",
         "LISP_FEATURE_ARM",

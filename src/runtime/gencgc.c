@@ -4143,6 +4143,21 @@ gc_init(void)
 #endif
 }
 
+#ifdef SBCL_RUST_RUNTIME
+/* rs/src/stringspace.rs: move_rospace_to_dynamic() allocates the copies it
+ * makes out of the unboxed region, and gc_general_alloc() and
+ * ensure_region_closed() are static inlines here. */
+void *sb_gc_alloc_unboxed(size_t nbytes)
+{
+    return gc_general_alloc(unboxed_region, nbytes, PAGE_TYPE_UNBOXED);
+}
+
+void ensure_region_closed_unboxed(void)
+{
+    ensure_region_closed(unboxed_region, PAGE_TYPE_UNBOXED);
+}
+#endif
+
 int gc_card_table_nbits;
 sword_t gc_card_table_mask;
 

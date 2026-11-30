@@ -32,6 +32,7 @@
 
 #include "genesis/sbcl.h"
 #include "genesis/brothertree.h"
+#include "code.h"
 #include "genesis/closure.h"
 #include "genesis/gc-tables.h"
 #include "genesis/instance.h"
@@ -92,12 +93,20 @@ int main(void)
     OFFSET(package, external_symbols);
     OFFSET(symbol_table, _cells);
     printf("#define RUST_PACKAGE_LAYOUT_ID %d\n", PACKAGE_LAYOUT_ID);
+    /* stringspace.c: the fd-stream layout, and two constants that only
+     * the C headers know. */
+    printf("#define RUST_FD_STREAM_BUFFER_LAYOUT_ID %d\n", FD_STREAM_BUFFER_LAYOUT_ID);
+    printf("#define RUST_MOVABLE %d\n", MOVABLE);
+    printf("#define RUST_OBJ_WRITTEN_FLAG %d\n", OBJ_WRITTEN_FLAG);
     OFFSET(layout, uw_id_word0);
     /* coalesce.c: the layout bitmap hangs off the end of a layout, whose
      * payload size comes from the header; symbol names and code sizes. */
     OFFSET(layout, sw_flags);
     SIZEOF(layout);
     OFFSET(symbol, name);
+    /* stringspace.c visits a symbol's value, function and name. */
+    OFFSET(symbol, value);
+    OFFSET(symbol, info);
     OFFSET(code, boxed_size);
     /* The two vitals-location ranges of static space, and the two
      * predicates coalesce.c uses to decide what an object is. */

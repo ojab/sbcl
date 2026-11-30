@@ -438,6 +438,10 @@ os_context_register_t* os_context_pc_addr(os_context_t* context) {
  * runtime.c, because standalone ldb links this file but not that one.) */
 FILE *sb_stdout(void) { return stdout; }
 
+/* Purify's progress messages go to stderr, which the Rust code cannot
+ * reach for the same reason it cannot reach stdout. */
+FILE *sb_stderr(void) { return stderr; }
+
 void *checked_malloc(size_t size)
 {
     void* result = malloc(size);
