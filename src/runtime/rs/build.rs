@@ -59,14 +59,20 @@ fn offsets_module(text: &str) -> String {
             continue;
         }
         let tok = tok.trim_end_matches(['/', '*']);
+        let tok = tok.trim_end_matches(['u', 'U', 'l', 'L']);
         // RUST_OFFSET_thread__field -> OFFSET_THREAD__FIELD
         let const_name = name.trim_start_matches("RUST_").to_uppercase();
+        let value = match tok.strip_prefix("0x") {
+            Some(hex) => i64::from_str_radix(hex, 16),
+            None => tok.parse::<i64>(),
+        }
+        .unwrap_or_else(|_| panic!("bad offset {name}: {tok}"));
         // Layout ids are naturally signed (PACKAGE_LAYOUT_ID is -126);
-        // everything else here is an offset or a size.
-        match tok.parse::<i64>() {
-            Ok(v) if v < 0 => out.push_str(&format!("pub const {}: i32 = {};\n", const_name, v)),
-            Ok(v) => out.push_str(&format!("pub const {}: usize = {};\n", const_name, v)),
-            Err(_) => panic!("bad offset {name}: {tok}"),
+        // everything else here is an offset, a size or a bit mask.
+        if value < 0 {
+            out.push_str(&format!("pub const {}: i32 = {};\n", const_name, value));
+        } else {
+            out.push_str(&format!("pub const {}: usize = {};\n", const_name, value));
         }
     }
     if out.is_empty() {
@@ -118,6 +124,15 @@ fn main() {
         "MAX_INTERRUPTS",
         "STATIC_SPACE_OBJECTS_OFFSET",
         "GENCGC_PAGE_BYTES",
+        "RATIO_WIDETAG",
+        "COMPLEX_RATIONAL_WIDETAG",
+        "SINGLE_FLOAT_WIDETAG",
+        "DOUBLE_FLOAT_WIDETAG",
+        "COMPLEX_SINGLE_FLOAT_WIDETAG",
+        "FUNCALLABLE_INSTANCE_WIDETAG",
+        "VECTOR_SHAREABLE",
+        "VECTOR_SHAREABLE_NONSTD",
+        "ARRAY_FLAGS_POSITION",
     ] {
         let val = find_define(&text, name)
             .unwrap_or_else(|| panic!("{} not found in {}", name, HEADER));
@@ -182,6 +197,7 @@ fn main() {
         "LISP_FEATURE_SVR4",
         "LISP_FEATURE_TLS_LOAD_INDIRECT",
         "LISP_FEATURE_SB_LDB",
+        "LISP_FEATURE_X86_64",
     ] {
         if has_feature(&text, feature) {
             // LISP_FEATURE_OS_PROVIDES_POSIX_SPAWN -> lisp_feature_posix_spawn

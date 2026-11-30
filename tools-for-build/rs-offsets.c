@@ -32,6 +32,8 @@
 
 #include "genesis/sbcl.h"
 #include "genesis/brothertree.h"
+#include "genesis/closure.h"
+#include "genesis/gc-tables.h"
 #include "genesis/instance.h"
 #include "genesis/package.h"
 #include "genesis/split-ordered-list.h"
@@ -86,6 +88,44 @@ int main(void)
     OFFSET(symbol_table, _cells);
     printf("#define RUST_PACKAGE_LAYOUT_ID %d\n", PACKAGE_LAYOUT_ID);
     OFFSET(layout, uw_id_word0);
+    /* coalesce.c: the layout bitmap hangs off the end of a layout, whose
+     * payload size comes from the header; symbol names and code sizes. */
+    OFFSET(layout, sw_flags);
+    SIZEOF(layout);
+    OFFSET(symbol, name);
+    OFFSET(code, boxed_size);
+    /* The two vitals-location ranges of static space, and the two
+     * predicates coalesce.c uses to decide what an object is. */
+    /* Cast to lispobj rather than subtracting pointers: integer
+     * arithmetic folds "(static_start + C) - static_start" to C, which a
+     * pointer difference does not (and which would leave the tool
+     * needing the runtime's static_start at link time). */
+    printf("#define RUST_NIL_SYMBOL_SLOTS_OFFSET %lu\n",
+           (unsigned long)((lispobj)NIL_SYMBOL_SLOTS_START - (lispobj)STATIC_SPACE_START));
+    printf("#define RUST_NIL_SYMBOL_SLOTS_END_OFFSET %lu\n",
+           (unsigned long)((lispobj)NIL_SYMBOL_SLOTS_END - (lispobj)STATIC_SPACE_START));
+#ifdef LISP_FEATURE_X86_64
+    printf("#define RUST_T_SYMBOL_SLOTS_OFFSET %lu\n",
+           (unsigned long)((lispobj)T_SYMBOL_SLOTS_START - (lispobj)STATIC_SPACE_START));
+    printf("#define RUST_T_SYMBOL_SLOTS_END_OFFSET %lu\n",
+           (unsigned long)((lispobj)T_SYMBOL_SLOTS_END - (lispobj)STATIC_SPACE_START));
+#endif
+    /* Derive the packed widetag masks rather than copying their
+     * literals, so that a change in gc-tables.h is picked up here.
+     */
+    {
+        uword_t leaf = 0, specialized = 0;
+        int widetag;
+        for (widetag = 0; widetag < 256; widetag += 4) {
+            if (leaf_obj_widetag_p(widetag)) leaf |= 1UL << (widetag >> 2);
+            if (specialized_vector_widetag_p(widetag))
+                specialized |= 1UL << (widetag >> 2);
+        }
+        printf("#define RUST_LEAF_OBJ_WIDETAG_MASK 0x%lxLU\n", (unsigned long)leaf);
+        printf("#define RUST_SPECIALIZED_VECTOR_WIDETAG_MASK 0x%lxLU\n",
+               (unsigned long)specialized);
+    }
+
     OFFSET(binary_node, uw_key);
     OFFSET(binary_node, _left);
     OFFSET(binary_node, _right);

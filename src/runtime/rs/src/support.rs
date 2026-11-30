@@ -7,12 +7,14 @@
 
 #![allow(dead_code)] // not every module uses every helper
 
-use crate::genesis::{CONS_SIZE, N_FIXNUM_TAG_BITS, WIDETAG_MASK};
+use crate::genesis::{CONS_SIZE, LOWTAG_MASK, N_FIXNUM_TAG_BITS, WIDETAG_MASK};
 
 unsafe extern "C" {
-    /// gc-common.c: per-widetag object size functions.
     static sizetab: [Option<unsafe extern "C" fn(*mut usize) -> isize>; 256];
 }
+
+/// A Lisp object as the C runtime carries it: a tagged word.
+pub type Lispobj = usize;
 
 pub const N_WORD_BYTES: usize = core::mem::size_of::<usize>();
 /// log2(N_WORD_BYTES): shift amount for word-indexed access.
@@ -114,6 +116,84 @@ pub fn gc_assert(cond: bool, msg: &'static [u8]) {
     if !cond {
         lose(msg)
     }
+}
+
+unsafe extern "C" {
+    /// globals.h: static space's start, which is only known at run time.
+    static STATIC_SPACE_START: usize;
+}
+
+/// NIL: the static-space symbol, whose address is only known at load time.
+pub fn nil() -> Lispobj {
+    // SAFETY: a plain global, set at startup.
+    unsafe { STATIC_SPACE_START + crate::offsets::NIL_OFFSET }
+}
+
+/// is_lisp_pointer() on a 64-bit build.
+#[inline]
+pub fn is_lisp_pointer(obj: Lispobj) -> bool {
+    obj & 3 == 3
+}
+
+/// native_pointer(): drop the lowtag.
+#[inline]
+pub fn native_pointer(obj: Lispobj) -> *const u8 {
+    (obj & !(LOWTAG_MASK as Lispobj)) as *const u8
+}
+
+/// follow_fp(): the newspace copy if PTR is already forwarded.
+///
+/// # Safety
+///
+/// PTR must be a possibly-tagged pointer into a managed space (not null).
+#[inline]
+pub unsafe fn follow_fp(ptr: Lispobj) -> Lispobj {
+    debug_assert!(is_lisp_pointer(ptr), "follow_fp wants a pointer");
+    // SAFETY: per the contract.
+    unsafe {
+        let native = native_pointer(ptr);
+        // On 64-bit little-endian targets only the first byte is examined:
+        // the upper bytes may hold the original object size.
+        if *native == 1 {
+            *native.add(N_WORD_BYTES).cast::<Lispobj>()
+        } else {
+            ptr
+        }
+    }
+}
+
+/// LAYOUT(obj): the layout object behind a tagged layout pointer.
+///
+/// # Safety
+///
+/// TAGGED must be a tagged pointer to a layout (in immobile space).
+#[inline]
+pub fn layout_object(tagged: Lispobj) -> *const u8 {
+    (tagged - crate::genesis::INSTANCE_POINTER_LOWTAG as Lispobj) as *const u8
+}
+
+/// layout_depth2_id(): the id a layout keeps for its depth-2 ancestor.
+///
+/// # Safety
+///
+/// LAYOUT must point at a struct layout.
+#[inline]
+pub unsafe fn layout_depth2_id(layout: *const u8) -> i32 {
+    // SAFETY: the caller passes a layout.
+    unsafe { *layout.add(crate::offsets::OFFSET_LAYOUT__UW_ID_WORD0).cast::<i32>() }
+}
+
+/// instance_layout(): with compact instance headers the layout's tagged
+/// address sits in the high half of the header word.  Layouts live in
+/// immobile space below 4GB, so the address fits in 32 bits.
+///
+/// # Safety
+///
+/// OBJ must point at an instance header.
+#[inline]
+pub unsafe fn instance_layout(obj: *const u8) -> Lispobj {
+    // SAFETY: per the contract.
+    unsafe { *obj.add(4).cast::<u32>() as Lispobj }
 }
 
 /// The widetag stored in an object header.  OBJ must point at the

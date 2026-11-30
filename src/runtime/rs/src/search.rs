@@ -19,16 +19,18 @@ use crate::genesis::{
 use crate::offsets::{
     BROTHERTREE_UNARY_NODE_LAYOUT_ID, OFFSET_PACKAGE__EXTERNAL_SYMBOLS,
     OFFSET_PACKAGE__ID, OFFSET_PACKAGE__INTERNAL_SYMBOLS, OFFSET_SYMBOL_TABLE___CELLS,
-    PACKAGE_LAYOUT_ID, LFLIST_TAIL_ATOM_OFFSET, NIL_OFFSET, OFFSET_BINARY_NODE___LEFT, OFFSET_BINARY_NODE___RIGHT,
-    OFFSET_BINARY_NODE__UW_KEY, OFFSET_LAYOUT__UW_ID_WORD0, OFFSET_SOLIST_NODE___NODE_NEXT,
+    PACKAGE_LAYOUT_ID, LFLIST_TAIL_ATOM_OFFSET, OFFSET_BINARY_NODE___LEFT, OFFSET_BINARY_NODE___RIGHT,
+    OFFSET_BINARY_NODE__UW_KEY, OFFSET_SOLIST_NODE___NODE_NEXT,
     OFFSET_SOLIST_NODE__NODE_HASH, OFFSET_SOLIST_NODE__SO_KEY,
     OFFSET_SPLIT_ORDERED_LIST__BINS, OFFSET_UNARY_NODE__CHILD, SIZEOF_BINARY_NODE,
 };
 #[cfg(has_character_strings)]
 use crate::genesis::SIMPLE_CHARACTER_STRING_WIDETAG;
-use crate::support::{N_WORD_BYTES, gc_assert, lose, lose_int, object_size, widetag_of};
+use crate::support::{
+    Lispobj, N_WORD_BYTES, follow_fp, gc_assert, instance_layout, is_lisp_pointer,
+    layout_depth2_id, layout_object, lose, lose_int, native_pointer, nil, object_size, widetag_of,
+};
 
-type Lispobj = usize;
 
 /// struct vector: two header words, then the data.
 const VECTOR_LENGTH: usize = N_WORD_BYTES;
@@ -72,13 +74,6 @@ unsafe extern "C" {
     static TEXT_SPACE_START: usize;
     #[cfg(not(lisp_feature_immobile_space))]
     static text_space_highwatermark: *mut Lispobj;
-}
-
-/// NIL: the static-space symbol, whose address is only known at load time.
-#[inline]
-fn nil() -> Lispobj {
-    // SAFETY: a plain global, set at startup.
-    unsafe { STATIC_SPACE_START + NIL_OFFSET }
 }
 
 /// dynamic_space_highwatermark(): the allocation pointer of dynamic
@@ -707,72 +702,17 @@ mod tests {
 // ------------------------------------------------------------------
 // Instance/layout helpers for the tree and list searches.
 
-/// LAYOUT(obj): the layout object behind a tagged layout pointer.
-///
-/// # Safety
-///
-/// TAGGED must be a tagged pointer to a layout (in immobile space).
-#[inline]
-unsafe fn layout_object(tagged: Lispobj) -> *const u8 {
-    (tagged - INSTANCE_POINTER_LOWTAG as Lispobj) as *const u8
-}
 
-/// layout_depth2_id(): the id a layout keeps for its depth-2 ancestor.
-///
-/// # Safety
-///
-/// LAYOUT must point at a struct layout.
-#[inline]
-unsafe fn layout_depth2_id(layout: *const u8) -> i32 {
-    // SAFETY: the caller passes a layout.
-    unsafe { *layout.add(OFFSET_LAYOUT__UW_ID_WORD0).cast::<i32>() }
-}
 
-/// instance_layout(): with compact instance headers the layout's tagged
-/// address sits in the high half of the header word.  Layouts live in
-/// immobile space below 4GB, so the address fits in 32 bits.
-///
-/// # Safety
-///
-/// OBJ must point at an instance header.
-#[inline]
-unsafe fn instance_layout(obj: *const u8) -> Lispobj {
-    // SAFETY: per the contract.
-    unsafe { *obj.add(4).cast::<u32>() as Lispobj }
-}
 
-/// is_lisp_pointer() on a 64-bit build.
-#[inline]
-fn is_lisp_pointer(obj: Lispobj) -> bool {
-    obj & 3 == 3
-}
 
-/// native_pointer(): drop the lowtag.
-#[inline]
-fn native_pointer(obj: Lispobj) -> *const u8 {
-    (obj & !(LOWTAG_MASK as Lispobj)) as *const u8
-}
 
-/// follow_fp(): the newspace copy if PTR is already forwarded.
-///
-/// # Safety
-///
-/// PTR must be a possibly-tagged pointer into a managed space (not null).
-#[inline]
-unsafe fn follow_fp(ptr: Lispobj) -> Lispobj {
-    debug_assert!(is_lisp_pointer(ptr), "follow_fp wants a pointer");
-    // SAFETY: per the contract.
-    unsafe {
-        let native = native_pointer(ptr);
-        // On 64-bit little-endian targets only the first byte is examined:
-        // the upper bytes may hold the original object size.
-        if *native == 1 {
-            *native.add(N_WORD_BYTES).cast::<Lispobj>()
-        } else {
-            ptr
-        }
-    }
-}
+
+
+
+
+
+
 
 /// A binary_node is a "fringe" node when it stores fewer payload words
 /// than a full internal node would.

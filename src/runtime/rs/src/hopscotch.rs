@@ -39,8 +39,10 @@ struct SeekStats {
 
 /// Must match `struct hopscotch_table` in hopscotch.h.
 #[repr(C)]
+#[derive(Default)]
 pub struct HopscotchTable {
-    keys: *mut usize,    // uword_t*
+    /// coalesce.c reads the key at an index it got from hopscotch_get.
+    pub(crate) keys: *mut usize,    // uword_t*
     hops: *mut u32,      // unsigned*
     values: *mut isize,  // sword_t*
     get_value: Option<unsafe extern "C" fn(*mut HopscotchTable, i32) -> isize>,
@@ -63,7 +65,7 @@ pub struct HopscotchTable {
 const HOPSCOTCH_HASH_FUN_DEFAULT: i32 = 1;
 const HOPSCOTCH_HASH_FUN_MIX: i32 = 2;
 const HOPSCOTCH_STRING_HASH: i32 = 3;
-const HOPSCOTCH_VECTOR_HASH: i32 = 4;
+pub(crate) const HOPSCOTCH_VECTOR_HASH: i32 = 4;
 
 // ------------------------------------------------------------------
 // Allocation.  With sb-safepoint, plain calloc/free are safe to use;

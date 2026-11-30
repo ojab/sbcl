@@ -24,6 +24,7 @@ mod offsets {
 
 // dynbind.c's threaded variant; the single-threaded one stays in C.
 #[cfg(lisp_feature_sb_thread)]
+mod coalesce;
 mod dynbind;
 mod hopscotch;
 mod hopscotch_objhash;
