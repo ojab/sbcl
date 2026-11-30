@@ -124,7 +124,7 @@ RUST_OBJ = rs/target/$(RUST_PROFILE_DIR)/sbcl_rust_runtime.o
 RUST_OFFSETS_H = ../../output/rust-offsets.h
 RUST_OFFSETS_TOOL = ../../tools-for-build/rs-offsets
 RUST_PORTED_SRC = murmur_hash.c math.c hopscotch.c hopscotch-objhash.c \
-	var-io-codec.c parse-tokens.c search.c coalesce.c vars.c
+	var-io-codec.c parse-tokens.c search.c coalesce.c sc-offset.c vars.c
 ifdef LISP_FEATURE_SB_THREAD
 # Only the threaded variant of dynbind.c is ported; the single-threaded
 # build keeps the C file.

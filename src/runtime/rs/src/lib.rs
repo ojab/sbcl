@@ -43,6 +43,7 @@ mod runtime;
 // run-program.c is unix-only (win32 has its own spawn in C).
 #[cfg(not(lisp_feature_win32))]
 mod run_program;
+mod sc_offset;
 mod search;
 mod var_io;
 mod vars;

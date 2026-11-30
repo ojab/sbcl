@@ -9,6 +9,8 @@ use std::fs;
 use std::path::Path;
 
 const HEADER: &str = "../genesis/sbcl.h";
+/// The SC+OFFSET encoding tables, also written by genesis.
+const SC_OFFSET_HEADER: &str = "../genesis/sc-offset.h";
 /// Struct offsets and sizes, emitted by rs-offsets.c.
 const OFFSETS: &str = "../../../output/rust-offsets.h"; // from src/runtime/rs
 
@@ -44,6 +46,51 @@ fn find_string_define<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         }
     }
     None
+}
+
+/// Read one of genesis/sc-offset.h's tables of (size, position) pairs.
+///
+/// These describe how an SC+OFFSET value packs a storage class number and
+/// an offset, and they are what sc-offset.c's decoder walks; the
+/// alternative would be to duplicate the numbers, which is exactly the
+/// thing that must not happen.
+fn sc_offset_bytes(text: &str, name: &str) -> Vec<(u32, u32)> {
+    let start = text
+        .find(&format!("{name}[] = {{"))
+        .unwrap_or_else(|| panic!("{name} not found in {}", SC_OFFSET_HEADER));
+    let table = &text[start..];
+    let end = table.find("};").unwrap_or_else(|| panic!("{name} is unterminated"));
+    let mut pairs = Vec::new();
+    for entry in table[..end].split('{').skip(1) {
+        // Fragments alternate: the whitespace between braces, then an
+        // entry, and so on.  Entries are the ones that close.
+        let Some(close) = entry.find('}') else {
+            continue;
+        };
+        let fields = &entry[..close];
+        let mut numbers = fields.split(',').map(|field| {
+            field
+                .trim()
+                .parse::<u32>()
+                .unwrap_or_else(|_| panic!("bad {name} field: {field}"))
+        });
+        let size = numbers.next().expect("size");
+        let position = numbers.next().expect("position");
+        pairs.push((size, position));
+    }
+    if pairs.is_empty() {
+        panic!("{name} is empty");
+    }
+    pairs
+}
+
+/// Render (size, position) pairs as a Rust slice constant.
+fn render_pairs(pairs: &[(u32, u32)]) -> String {
+    pairs
+        .iter()
+        .map(|(size, position)| format!("({size}, {position})"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn offsets_module(text: &str) -> String {
@@ -146,6 +193,27 @@ fn main() {
         "pub const SBCL_VERSION_STRING: &str = \"{}\";\n",
         version
     ));
+
+    // sc-offset.c's two encoding tables.
+    println!("cargo:rerun-if-changed={}", SC_OFFSET_HEADER);
+    let sc_offset = fs::read_to_string(SC_OFFSET_HEADER).unwrap_or_else(|e| {
+        panic!(
+            "cannot read {} ({}); the SBCL genesis step must run \
+             before building the Rust runtime",
+            SC_OFFSET_HEADER, e
+        )
+    });
+    for (name, rust_name) in [
+        ("sc_and_offset_sc_number_bytes", "SC_AND_OFFSET_SCN_BYTES"),
+        ("sc_and_offset_offset_bytes", "SC_AND_OFFSET_OFFSET_BYTES"),
+    ] {
+        let pairs = sc_offset_bytes(&sc_offset, name);
+        out.push_str(&format!(
+            "pub const {}: &[(u32, u32)] = &[{}];\n",
+            rust_name,
+            render_pairs(&pairs)
+        ));
+    }
 
     // Present only in builds with full Unicode support.
     if let Some(val) = find_define(&text, "SIMPLE_CHARACTER_STRING_WIDETAG") {
