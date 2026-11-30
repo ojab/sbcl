@@ -74,7 +74,7 @@ COMMON_SRC = alloc.c arena.c backtrace.c breakpoint.c coalesce.c	\
 	coreparse.c dynbind.c funcall.c gc-common.c globals.c		\
 	hopscotch.c hopscotch-objhash.c interr.c interrupt.c	\
 	largefile.c main.c				\
-	math.c monitor.c murmur_hash.c os-common.c parse.c              \
+	math.c monitor.c murmur_hash.c os-common.c                      \
 	print.c time.c                                                  \
 	regnames.c runtime.c safepoint.c save.c                         \
 	sc-offset.c search.c stringspace.c thread.c stop-the-world.c    \
@@ -154,7 +154,8 @@ SRCS = $(C_SRC) ${ASSEM_SRC}
 
 OBJS = $(C_SRC:.c=.o) $(ASSEM_SRC:.S=.o) ../../tlsf-bsd/tlsf/tlsf.o $(RUST_OBJS)
 
-$(RUST_OFFSETS_TOOL): ../../tools-for-build/rs-offsets.c $(wildcard genesis/*.h)
+$(RUST_OFFSETS_TOOL): ../../tools-for-build/rs-offsets.c \
+		$(filter-out $(RUST_OFFSETS_H),$(wildcard genesis/*.h))
 	$(MAKE) -C ../../tools-for-build rs-offsets
 
 $(RUST_OFFSETS_H): $(RUST_OFFSETS_TOOL)

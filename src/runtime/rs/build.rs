@@ -16,8 +16,11 @@ fn find_define(text: &str, name: &str) -> Option<u64> {
     for line in text.lines() {
         let mut it = line.split_whitespace();
         if it.next() == Some("#define") && it.next() == Some(name) {
-            let tok = it.next()?; // e.g. "10" or "0x4"; comments follow
+            let tok = it.next()?; // e.g. "10", "0x4", "32768LU"
+            // Strip a trailing C comment and integer suffixes (U, L, UL,
+            // LLU ...), which the genesis header uses for uword_t values.
             let tok = tok.trim_end_matches(['/', '*']);
+            let tok = tok.trim_end_matches(['u', 'U', 'l', 'L']);
             return if let Some(hex) = tok.strip_prefix("0x") {
                 u64::from_str_radix(hex, 16).ok()
             } else {
@@ -84,6 +87,9 @@ fn main() {
         "SIMPLE_ARRAY_WIDETAG",
         "SIMPLE_BASE_STRING_WIDETAG",
         "UNBOUND_MARKER_WIDETAG",
+        "MAX_INTERRUPTS",
+        "STATIC_SPACE_OBJECTS_OFFSET",
+        "GENCGC_PAGE_BYTES",
     ] {
         let val = find_define(&text, name)
             .unwrap_or_else(|| panic!("{} not found in {}", name, HEADER));
@@ -122,6 +128,7 @@ fn main() {
         "LISP_FEATURE_BSD",
         "LISP_FEATURE_WIN32",
         "LISP_FEATURE_SB_THREAD",
+        "LISP_FEATURE_X86",
         "LISP_FEATURE_OS_PROVIDES_POSIX_SPAWN",
         "LISP_FEATURE_OS_PROVIDES_CLOSE_RANGE_WRAPPER",
         "LISP_FEATURE_OPENBSD",

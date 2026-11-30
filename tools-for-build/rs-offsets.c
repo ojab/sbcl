@@ -28,6 +28,8 @@
 #include "genesis/sbcl.h"
 #include "genesis/thread.h"
 #include "genesis/symbol.h"
+#include "lispregs.h"
+#include "thread.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -47,5 +49,16 @@ int main(void)
     OFFSET(binding, value);
     OFFSET(binding, symbol);
     SIZEOF(binding);
+
+    /* parse.c: the saved signal contexts hang off the thread's extra
+     * data, at an address computed from dynamic_values_bytes. */
+    OFFSET(extra_thread_data, sigcontexts);
+
+    /* parse.c also needs a few values that only the arch and symbol
+     * headers know: the register count, and the tls index of
+     * FREE_INTERRUPT_CONTEXT_INDEX. */
+    printf("#define RUST_NREGS %d\n", NREGS);
+    printf("#define RUST_FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX %lu\n",
+           (unsigned long)FREE_INTERRUPT_CONTEXT_INDEX_tlsindex);
     return 0;
 }

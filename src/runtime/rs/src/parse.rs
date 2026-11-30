@@ -6,9 +6,10 @@
 //! table.  Everything else - tokenizing, numbers, addresses, variable
 //! and symbol lookup - is here.
 
-use core::ffi::{c_char, c_int};
+use core::ffi::{c_char, c_int, c_void};
 
 use libc::{FILE, fputs};
+use crate::genesis::OTHER_POINTER_LOWTAG;
 
 unsafe extern "C" {
     // vars.c
@@ -16,6 +17,26 @@ unsafe extern "C" {
     fn var_value(var: *mut core::ffi::c_void) -> usize; // lispobj
     // gc-common.c
     fn gc_managed_addr_p(addr: usize) -> bool;
+    // search.c: looks for a symbol of NAME in [START,END)
+    fn search_for_symbol(name: *const c_char, start: usize, end: usize, ci: bool) -> *mut usize;
+    // thread.c: the exported form of the static-inline get_sb_vm_thread
+    fn sb_current_thread() -> *mut c_void; // struct thread*
+    // os.c (per-arch)
+    fn os_context_register_addr(context: *mut c_void, offset: c_int) -> *mut usize;
+    // regnames.c
+    static lisp_register_names: [*const c_char; NREGS];
+    // globals.c
+    static STATIC_SPACE_START: usize;
+    static static_space_free_pointer: *mut usize;
+    static FIXEDOBJ_SPACE_START: usize;
+    static fixedobj_free_pointer: *mut usize;
+    static DYNAMIC_SPACE_START: usize;
+    #[cfg(lisp_feature_generational)]
+    static next_free_page: c_int;
+    #[cfg(not(lisp_feature_generational))]
+    static current_dynamic_space: *mut usize;
+    #[cfg(not(lisp_feature_generational))]
+    fn get_alloc_pointer() -> *mut usize;
 }
 
 fn skip_ws(ptr: *mut *mut c_char) {
@@ -272,7 +293,18 @@ pub unsafe extern "C" fn parse_addr(
         if safely {
             // SAFETY: gc_managed_addr_p inspects the GC's own tables.
             if !gc_managed_addr_p(result) {
-                fprint(errstream, "invalid Lisp-level address\n\0");
+                // The address is worth printing: it is usually a typo, and
+                // "%p" renders it the way the C code's message does.
+                if errstream.is_null() {
+                    return 0;
+                }
+                // The format's one directive matches the one argument, and
+                // the stream is a FILE* per the prototype.
+                libc::fprintf(
+                    errstream,
+                    c"invalid Lisp-level address: %p\n".as_ptr(),
+                    result as *mut c_void,
+                );
                 return 0;
             }
         }
@@ -283,6 +315,245 @@ pub unsafe extern "C" fn parse_addr(
                 1
             }
             None => crate::support::lose(b"parse_addr: null output\0"),
+        }
+    }
+}
+
+
+// ------------------------------------------------------------------
+// The object syntax: $variable, $register, @address, number, symbol.
+
+use crate::genesis::{GENCGC_PAGE_BYTES, MAX_INTERRUPTS, STATIC_SPACE_OBJECTS_OFFSET};
+use crate::offsets::{
+    FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX, NREGS, OFFSET_EXTRA_THREAD_DATA__SIGCONTEXTS,
+};
+
+/// A lispobj: a tagged machine word.
+type Lispobj = usize;
+
+/// The saved signal contexts of TH, as an array.
+///
+/// # Safety
+///
+/// TH must be a live thread.
+#[inline]
+unsafe fn nth_interrupt_context(th: *mut c_char, n: c_int) -> *mut c_void {
+    debug_assert!(
+        (0..MAX_INTERRUPTS as c_int).contains(&n),
+        "interrupt context index out of range"
+    );
+    // SAFETY: the extra thread data follows the thread struct at
+    // dynamic_values_bytes, and sigcontexts is its first member.
+    unsafe {
+        let base = th.add(dynamic_values_bytes()) as *mut *mut c_void;
+        let contexts = base.add(OFFSET_EXTRA_THREAD_DATA__SIGCONTEXTS / core::mem::size_of::<*mut c_void>());
+        debug_assert!(!contexts.is_null(), "missing extra thread data");
+        *contexts.add(n as usize)
+    }
+}
+
+/// extern int dynamic_values_bytes: where the thread's extra data begins.
+#[inline]
+fn dynamic_values_bytes() -> usize {
+    unsafe extern "C" {
+        static dynamic_values_bytes: c_int;
+    }
+    // SAFETY: a plain int global.
+    unsafe { dynamic_values_bytes as usize }
+}
+
+/// The current value of the FREE-INTERRUPT-CONTEXT-INDEX special.
+///
+/// # Safety
+///
+/// TH must be a live thread.
+#[inline]
+unsafe fn free_interrupt_context_index(th: *mut c_char) -> c_int {
+    // SAFETY: for a threaded build the cell is at the symbol's tls index
+    // offset from the thread base (symbol-tls.inc's read_TLS).
+    unsafe {
+        let cell = th.add(FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX).cast::<Lispobj>();
+        ((*cell) as isize >> crate::genesis::N_FIXNUM_TAG_BITS) as c_int
+    }
+}
+
+/// Search the GC-managed spaces for a symbol named NAME, returning its
+/// tagged address, or 0.
+///
+/// # Safety
+///
+/// NAME must point to a NUL-terminated string.
+unsafe fn lookup_symbol(name: *mut c_char) -> Lispobj {
+    // SAFETY: reading the runtime's own space boundaries.
+    unsafe {
+        let mut ranges: [(usize, usize); 3] = [(0, 0); 3];
+        ranges[0] = (
+            STATIC_SPACE_START + STATIC_SPACE_OBJECTS_OFFSET as usize,
+            static_space_free_pointer as usize,
+        );
+        ranges[1] = (FIXEDOBJ_SPACE_START, fixedobj_free_pointer as usize);
+        #[cfg(lisp_feature_generational)]
+        {
+            ranges[2] = (
+                DYNAMIC_SPACE_START,
+                next_free_page as usize * GENCGC_PAGE_BYTES as usize + DYNAMIC_SPACE_START,
+            );
+        }
+        #[cfg(not(lisp_feature_generational))]
+        {
+            ranges[2] = (current_dynamic_space as usize, get_alloc_pointer() as usize);
+        }
+        for ignore_case in [false, true] {
+            for &(start, end) in ranges.iter() {
+                let headerptr = search_for_symbol(name, start, end, ignore_case);
+                if !headerptr.is_null() {
+                    return headerptr as Lispobj + OTHER_POINTER_LOWTAG as usize;
+                }
+            }
+        }
+    }
+    0
+}
+
+/// Parse a register designator (as in "$rax"): either "$rN"/"$RN" for a
+/// machine register number, or a register name from lisp_register_names.
+///
+/// # Safety
+///
+/// S must point to a NUL-terminated string of at least two characters.
+unsafe fn parse_regnum(s: *const c_char) -> c_int {
+    debug_assert!(!s.is_null(), "register designator must be non-null");
+    debug_assert!(
+        // SAFETY: the pointer is NUL-terminated, as its producer guarantees.
+        unsafe { core::ffi::CStr::from_ptr(s) }.to_bytes().len() >= 2,
+        "register designator must be longer than \"$\""
+    );
+    // SAFETY: per the contract.
+    unsafe {
+        let tag = (*s.add(1)) as u8;
+        if tag == b'R' || tag == b'r' {
+            if *s.add(2) == 0 {
+                return -1;
+            }
+            let digits = core::ffi::CStr::from_ptr(s.add(2)).to_bytes();
+            let mut regnum: c_int = 0;
+            for &d in digits {
+                if !d.is_ascii_digit() {
+                    return -1;
+                }
+                regnum = regnum * 10 + (d - b'0') as c_int;
+            }
+            return if (0..NREGS as c_int).contains(&regnum) { regnum } else { -1 };
+        }
+        let name = core::ffi::CStr::from_ptr(s.add(1));
+        for (i, &register) in lisp_register_names.iter().take(NREGS).enumerate() {
+            let candidate = libc::strcasecmp(name.as_ptr(), register);
+            if candidate == 0 {
+                #[cfg(lisp_feature_x86)]
+                return (i * 2) as c_int;
+                #[cfg(not(lisp_feature_x86))]
+                return i as c_int;
+            }
+        }
+        -1
+    }
+}
+
+/// Parse one Lisp-level object.  Returns 1 on success.
+///
+/// # Safety
+///
+/// As for parse_number, plus OUTPUT must be writable when the parse
+/// succeeds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn parse_lispobj(
+    ptr: *mut *mut c_char,
+    output: *mut Lispobj,
+    errstream: *mut FILE,
+) -> c_int {
+    debug_assert!(!ptr.is_null(), "ptr must be non-null");
+    // SAFETY: per the contract.
+    unsafe {
+        let thread = sb_current_thread() as *mut c_char;
+        debug_assert!(!thread.is_null(), "current thread must be non-null");
+        let token = parse_token(ptr);
+        if token.is_null() {
+            fprint(errstream, "expected an object\n\0");
+            return 0;
+        }
+        let result: Lispobj;
+        if *token == b'$' as c_char {
+            let second = *token.add(1) as u8;
+            if second.is_ascii_alphabetic() {
+                // $register
+                let free_ici = free_interrupt_context_index(thread);
+                if free_ici == 0 {
+                    fprint(errstream, "Variable ``");
+                    fprint(errstream, cstr(token));
+                    fprint(
+                        errstream,
+                        "'' is not valid -- there is no current interrupt context.\n\0",
+                    );
+                    return 0;
+                }
+                let context = nth_interrupt_context(thread, free_ici - 1);
+                let regnum = parse_regnum(token);
+                if regnum < 0 {
+                    fprint(errstream, "bogus register: ``");
+                    fprint(errstream, cstr(token));
+                    fprint(errstream, "''\n\0");
+                    return 0;
+                }
+                result = *os_context_register_addr(context, regnum);
+            } else {
+                // $variable
+                let mut value: Lispobj = 0;
+                if !lookup_variable(token.add(1), &mut value) {
+                    fprint(errstream, "unknown variable: ``");
+                    fprint(errstream, cstr(token));
+                    fprint(errstream, "''\n\0");
+                    return 0;
+                }
+                result = value;
+            }
+        } else if *token == b'@' as c_char {
+            let mut pointer: usize = 0;
+            if !string_to_long(token.add(1), &mut pointer) {
+                fprint(errstream, "invalid address: ``");
+                fprint(errstream, cstr(token.add(1)));
+                fprint(errstream, "''\n\0");
+                return 0;
+            }
+            // The C code masks off two low bits here, then requires a
+            // GC-managed address.
+            pointer &= !3;
+            if !gc_managed_addr_p(pointer) {
+                fprint(errstream, "invalid Lisp-level address: ``");
+                fprint(errstream, cstr(token.add(1)));
+                fprint(errstream, "''\n\0");
+                return 0;
+            }
+            result = *(pointer as *const Lispobj);
+        } else {
+            let mut value: usize = 0;
+            if string_to_long(token, &mut value) {
+                result = value;
+            } else {
+                result = lookup_symbol(token);
+                if result == 0 {
+                    fprint(errstream, "invalid Lisp object: ``");
+                    fprint(errstream, cstr(token));
+                    fprint(errstream, "''\n\0");
+                    return 0;
+                }
+            }
+        }
+        match output.as_mut() {
+            Some(output) => {
+                *output = result;
+                1
+            }
+            None => crate::support::lose(b"parse_lispobj: null output\0"),
         }
     }
 }

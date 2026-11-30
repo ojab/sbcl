@@ -21,6 +21,11 @@
   (output sb-sys:system-area-pointer)
   (errstream sb-sys:system-area-pointer))
 
+(sb-alien:define-alien-routine ("parse_lispobj" %parse-lispobj) sb-alien:int
+  (ptr sb-sys:system-area-pointer)
+  (output sb-sys:system-area-pointer)
+  (errstream sb-sys:system-area-pointer))
+
 (sb-alien:define-alien-routine ("parse_addr" %parse-addr) sb-alien:int
   (ptr sb-sys:system-area-pointer)
   (safely (sb-alien:boolean 8))
@@ -211,3 +216,83 @@
           (%parse-addr ptr nil (sb-sys:int-sap 0) stream)))
     (assert (eql ok 0))
     (assert (search "expected an address" output))))
+
+;;;; parse_lispobj: numbers, symbols, registers and addresses.
+
+(defun parse-lispobj (string)
+  "Parse STRING with the monitor's object syntax; return (values OK VALUE)."
+  (with-buffer (buf ptr string)
+    (declare (ignore buf))
+    (let ((out (make-array 1 :element-type '(unsigned-byte 64)
+                             :initial-element 0)))
+      (sb-sys:with-pinned-objects (out)
+        (values (%parse-lispobj ptr (sb-sys:vector-sap out)
+                               (sb-sys:int-sap 0))
+                (sb-sys:sap-ref-word (sb-sys:vector-sap out) 0))))))
+
+(with-test (:name parse.lispobj-numbers)
+  (assert (equal (multiple-value-list (parse-lispobj "42")) '(1 42)))
+  (assert (equal (multiple-value-list (parse-lispobj "0x2a")) '(1 42)))
+  (assert (equal (multiple-value-list (parse-lispobj "#o52")) '(1 42)))
+  ;; Fixnums are usable as lispobjs directly, so a small number is
+  ;; returned tagged: 42 is #.(ash 42 1) on 64-bit... but the monitor
+  ;; returns the raw word, which callers tag as needed.
+  (assert (equal (multiple-value-list (parse-lispobj "0")) '(1 0))))
+
+(with-test (:name parse.lispobj-symbols)
+  ;; A symbol is found by name in the GC-managed spaces and returned as
+  ;; a tagged pointer to the symbol object.
+  (let ((car-address (sb-kernel:get-lisp-obj-address 'car)))
+    (multiple-value-bind (ok value) (parse-lispobj "car")
+      (assert (eql ok 1))
+      (assert (= value car-address)))
+    ;; Case-insensitively on the second pass.
+    (multiple-value-bind (ok value) (parse-lispobj "CAR")
+      (assert (eql ok 1))
+      (assert (= value car-address))))
+  ;; An unknown name is reported.
+  (multiple-value-bind (ok output)
+      (with-buffer (buf ptr "no-such-symbol-here")
+        (declare (ignore buf))
+        (with-error-stream (stream)
+          (%parse-lispobj ptr (sb-sys:int-sap 0) stream)))
+    (declare (ignore ok))
+    (assert (search "invalid Lisp object" output))))
+
+(with-test (:name parse.lispobj-address)
+  ;; @ADDRESS reads the first word at a GC-managed address.
+  (let* ((cons (cons :the-car :the-cdr))
+         (address (logandc2 (sb-kernel:get-lisp-obj-address cons)
+                            sb-vm:lowtag-mask)))
+    (multiple-value-bind (ok value)
+        (parse-lispobj (format nil "@~D" address)) ; decimal, per string_to_long
+      (assert (eql ok 1))
+      ;; The first word of a cons is its car.
+      (assert (= value (sb-kernel:get-lisp-obj-address :the-car)))))
+  ;; An address the GC does not manage is rejected.
+  (multiple-value-bind (ok output)
+      (with-buffer (buf ptr "@1000")
+        (declare (ignore buf))
+        (with-error-stream (stream)
+          (%parse-lispobj ptr (sb-sys:int-sap 0) stream)))
+    (declare (ignore ok))
+    (assert (search "invalid Lisp-level address" output))))
+
+(with-test (:name parse.lispobj-registers)
+  ;; Without a current interrupt context the register syntax must be
+  ;; rejected rather than read from a stale context array.
+  (multiple-value-bind (ok output)
+      (with-buffer (buf ptr "$rax")
+        (declare (ignore buf))
+        (with-error-stream (stream)
+          (%parse-lispobj ptr (sb-sys:int-sap 0) stream)))
+    (declare (ignore ok))
+    (assert (search "no current interrupt context" output)))
+  ;; $ followed by a non-letter is a variable reference, not a register.
+  (multiple-value-bind (ok output)
+      (with-buffer (buf ptr "$1nosuchvariable")
+        (declare (ignore buf))
+        (with-error-stream (stream)
+          (%parse-lispobj ptr (sb-sys:int-sap 0) stream)))
+    (declare (ignore ok))
+    (assert (search "unknown variable" output))))

@@ -22,6 +22,17 @@
 #include "globals.h"
 #include "thread.h"
 
+/* get_sb_vm_thread() is a static inline in thread.h that reads a
+ * compiler- and target-specific TLS slot (__thread, pthread_getspecific
+ * or a Windows TLS slot), so the Rust parts of the runtime cannot reach
+ * it directly.  This is the externally visible form.  It lives here
+ * rather than in thread.c because ldb links this file but not thread.c,
+ * and ldb needs it too (to inspect a target thread's registers). */
+struct thread *sb_current_thread(void)
+{
+    return get_sb_vm_thread();
+}
+
 #ifndef LISP_FEATURE_SB_THREAD
 // Access to this variable from Lisp is more confusing than it should be for the 64-bit
 // machines, because they have to use a half-sized store, which if nothing else forces
