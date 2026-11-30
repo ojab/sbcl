@@ -114,7 +114,7 @@ else
   RUST_WHOLE_ARCHIVE_END = -Wl,--no-whole-archive
 endif
 RUST_OBJ = rs/target/$(RUST_PROFILE_DIR)/sbcl_rust_runtime.o
-RUST_PORTED_SRC = murmur_hash.c
+RUST_PORTED_SRC = murmur_hash.c math.c
 ifeq ($(USE_RUST_RUNTIME),yes)
 C_SRC := $(filter-out $(RUST_PORTED_SRC),$(C_SRC))
 RUST_OBJS = $(RUST_OBJ)

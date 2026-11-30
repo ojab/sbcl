@@ -9,6 +9,7 @@
 
 #![no_std]
 
+mod math;
 mod murmur_hash;
 mod support;
 
