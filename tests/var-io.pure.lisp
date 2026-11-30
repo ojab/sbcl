@@ -28,6 +28,11 @@
 (sb-alien:define-alien-routine ("skip_data_stream" %skip-data-stream) sb-alien:void
   (unpacker sb-sys:system-area-pointer))
 
+;; Only compiled with sb-core-compression.
+(sb-alien:define-alien-routine ("pack_varint" %pack-varint) sb-alien:int
+  (input sb-alien:unsigned-int)
+  (output sb-sys:system-area-pointer))
+
 (defmacro with-bytes ((sap bytes) &body body)
   "Bind SAP to a pinned, pointer-aligned buffer holding BYTES.
    The buffer is larger than BYTES so that over-reads are harmless
@@ -186,3 +191,26 @@
       (%unpacker-init sap (fixnum-object 42)) ; re-init
       (assert (eql (%varint-unpack sap (sb-alien:alien-sap (sb-alien:addr result))) 1))
       (assert (eql result 42)))))
+
+#+sb-core-compression
+(with-test (:name var-int.pack-varint)
+  ;; The same 7-bits-per-byte encoding as write-var-integer, packed into
+  ;; at most five bytes; values come from the C implementation.
+  (let ((buf (make-array 1 :element-type '(unsigned-byte 64) :initial-element 0)))
+    (sb-sys:with-pinned-objects (buf)
+      (destructuring-bind (input len bytes)
+          '(0 1 (0))
+        (declare (ignore input len bytes)))
+      (loop for (input expected-len expected-bytes) in
+            '((0 1 (0)) (1 1 (1)) (127 1 (127)) (128 2 (128 1))
+              (300 2 (172 2)) (16383 2 (255 127)) (16384 3 (128 128 1))
+              (#xFFFFFFFF 5 (255 255 255 255 15)))
+            do (let* ((out (make-array 1 :element-type '(unsigned-byte 64)
+                                        :initial-element 0))
+                      (sap (sb-sys:vector-sap out)))
+                 (sb-sys:with-pinned-objects (out)
+                   (let ((n (%pack-varint input sap)))
+                     (assert (= n expected-len) () "length for ~D" input)
+                     (dotimes (i expected-len)
+                       (assert (= (sb-sys:sap-ref-8 sap i) (nth i expected-bytes))
+                               () "byte ~D for ~D" i input)))))))))

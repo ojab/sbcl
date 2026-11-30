@@ -35,6 +35,9 @@ mod parse;
 #[cfg(not(lisp_feature_win32))]
 mod run_program;
 mod var_io;
+// var-io.c's ZSTD half; only compiled with sb-core-compression.
+#[cfg(lisp_feature_sb_core_compression)]
+mod var_io_compress;
 // wrap.c's unix half; the win32 half stays in C.
 #[cfg(not(lisp_feature_win32))]
 mod wrap;

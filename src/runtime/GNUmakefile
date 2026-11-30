@@ -78,7 +78,7 @@ COMMON_SRC = alloc.c arena.c backtrace.c breakpoint.c coalesce.c	\
 	print.c time.c                                                  \
 	regnames.c runtime.c safepoint.c save.c                         \
 	sc-offset.c search.c stringspace.c thread.c stop-the-world.c    \
-	parse-tokens.c var-io.c var-io-codec.c vars.c wrap.c
+	parse-tokens.c var-io-codec.c vars.c wrap.c
 
 ifndef LISP_FEATURE_WIN32
 COMMON_SRC += run-program.c sprof.c
@@ -123,9 +123,6 @@ RUST_OBJ = rs/target/$(RUST_PROFILE_DIR)/sbcl_rust_runtime.o
 # against the host build's copy of that directory.
 RUST_OFFSETS_H = ../../output/rust-offsets.h
 RUST_OFFSETS_TOOL = ../../tools-for-build/rs-offsets
-# var-io.c itself is NOT listed: it now contains only the ZSTD vector
-# compression, which stays in C (and is empty unless
-# SB_CORE_COMPRESSION).  The codec lives in var-io-codec.c.
 RUST_PORTED_SRC = murmur_hash.c math.c hopscotch.c hopscotch-objhash.c \
 	var-io-codec.c parse-tokens.c
 ifdef LISP_FEATURE_SB_THREAD
