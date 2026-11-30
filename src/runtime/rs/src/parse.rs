@@ -11,6 +11,7 @@ use core::ffi::{c_char, c_int, c_void};
 use libc::{FILE, fputs};
 use crate::genesis::OTHER_POINTER_LOWTAG;
 use crate::search::search_for_symbol;
+use crate::regnames::lisp_register_names;
 use crate::vars::{lookup_by_name, var_value};
 
 unsafe extern "C" {
@@ -20,8 +21,6 @@ unsafe extern "C" {
     fn sb_current_thread() -> *mut c_void; // struct thread*
     // os.c (per-arch)
     fn os_context_register_addr(context: *mut c_void, offset: c_int) -> *mut usize;
-    // regnames.c
-    static lisp_register_names: [*const c_char; NREGS];
     // globals.c
     static STATIC_SPACE_START: usize;
     static static_space_free_pointer: *mut usize;
@@ -444,7 +443,7 @@ unsafe fn parse_regnum(s: *const c_char) -> c_int {
             return if (0..NREGS as c_int).contains(&regnum) { regnum } else { -1 };
         }
         let name = core::ffi::CStr::from_ptr(s.add(1));
-        for (i, &register) in lisp_register_names.iter().take(NREGS).enumerate() {
+        for (i, &register) in lisp_register_names.0.iter().enumerate() {
             let candidate = libc::strcasecmp(name.as_ptr(), register);
             if candidate == 0 {
                 #[cfg(lisp_feature_x86)]

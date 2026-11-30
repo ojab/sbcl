@@ -22,17 +22,11 @@
 #include "globals.h"
 #include "thread.h"
 
-/* get_sb_vm_thread() is a static inline in thread.h that reads a
- * compiler- and target-specific TLS slot (__thread, pthread_getspecific
- * or a Windows TLS slot), so the Rust parts of the runtime cannot reach
- * it directly.  This is the externally visible form.  It lives here
- * rather than in thread.c because ldb links this file but not thread.c,
- * and ldb needs it too (to inspect a target thread's registers). */
-struct thread *sb_current_thread(void)
-{
-    return get_sb_vm_thread();
-}
-
+/* The threaded variant of everything below is provided by the Rust runtime
+ * (rs/src/globals.rs), so this file is only compiled for its single-threaded
+ * variant and for the one definition Rust cannot make: current_thread, which
+ * is compiler thread-local storage (globals_init included). */
+#if !defined(SBCL_RUST_RUNTIME) || !defined(LISP_FEATURE_SB_THREAD)
 #ifndef LISP_FEATURE_SB_THREAD
 // Access to this variable from Lisp is more confusing than it should be for the 64-bit
 // machines, because they have to use a half-sized store, which if nothing else forces
@@ -138,10 +132,20 @@ lispobj *text_space_highwatermark;
 unsigned int text_space_size;
 #endif
 
-#ifdef LISP_FEATURE_GCC_TLS
-__thread struct thread *current_thread;
-#elif defined LISP_FEATURE_SB_THREAD && !defined LISP_FEATURE_WIN32
+#ifndef LISP_FEATURE_GCC_TLS
+# if defined LISP_FEATURE_SB_THREAD && !defined LISP_FEATURE_WIN32
 pthread_key_t current_thread = 0;
+# endif
 #endif
 struct thread *all_threads;
 int dynamic_values_bytes = 4096 * bytes_per_tls_symbol;  // same for all threads
+
+#endif /* !SBCL_RUST_RUNTIME || !LISP_FEATURE_SB_THREAD */
+
+/* Without compiler TLS, the runtime keeps the current thread in a pthread
+ * key, which is an ordinary variable and so is Rust's (with threads).  With
+ * __thread it is thread-local storage, which Rust cannot define without
+ * unstable features, so it stays here. */
+#ifdef LISP_FEATURE_GCC_TLS
+__thread struct thread *current_thread;
+#endif

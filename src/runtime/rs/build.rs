@@ -11,6 +11,8 @@ use std::path::Path;
 const HEADER: &str = "../genesis/sbcl.h";
 /// The SC+OFFSET encoding tables, also written by genesis.
 const SC_OFFSET_HEADER: &str = "../genesis/sc-offset.h";
+/// The machine register names, also written by genesis.
+const REGNAMES_HEADER: &str = "../genesis/regnames.h";
 /// Struct offsets and sizes, emitted by rs-offsets.c.
 const OFFSETS: &str = "../../../output/rust-offsets.h"; // from src/runtime/rs
 
@@ -82,6 +84,37 @@ fn sc_offset_bytes(text: &str, name: &str) -> Vec<(u32, u32)> {
         panic!("{name} is empty");
     }
     pairs
+}
+
+/// Read genesis/regnames.h's REGNAMES macro, which is the Lisp side's list
+/// of register names, written out as string literals across continued
+/// lines.
+fn register_names(text: &str) -> Vec<String> {
+    let start = text
+        .find("#define REGNAMES")
+        .unwrap_or_else(|| panic!("REGNAMES not found in {}", REGNAMES_HEADER));
+    let mut macro_text = String::new();
+    for line in text[start..].lines() {
+        macro_text.push_str(line);
+        macro_text.push('\n');
+        if !line.trim_end().ends_with('\\') {
+            break;
+        }
+    }
+    let mut names = Vec::new();
+    let mut rest = macro_text.as_str();
+    while let Some(open) = rest.find('"') {
+        let after = &rest[open + 1..];
+        let close = after
+            .find('"')
+            .unwrap_or_else(|| panic!("unterminated string in REGNAMES"));
+        names.push(after[..close].to_string());
+        rest = &after[close + 1..];
+    }
+    if names.is_empty() {
+        panic!("REGNAMES is empty");
+    }
+    names
 }
 
 /// Render (size, position) pairs as a Rust slice constant.
@@ -228,6 +261,26 @@ fn main() {
         ));
     }
 
+    // regnames.c's array of register names.
+    println!("cargo:rerun-if-changed={}", REGNAMES_HEADER);
+    let regnames = fs::read_to_string(REGNAMES_HEADER).unwrap_or_else(|e| {
+        panic!(
+            "cannot read {} ({}); the SBCL genesis step must run \
+             before building the Rust runtime",
+            REGNAMES_HEADER, e
+        )
+    });
+    let names = register_names(&regnames);
+    out.push_str(&format!(
+        "pub const REGNAMES: [&core::ffi::CStr; {}] = [{}];\n",
+        names.len(),
+        names
+            .iter()
+            .map(|name| format!("c\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+
     // Present only in builds with full Unicode support.
     if let Some(val) = find_define(&text, "SIMPLE_CHARACTER_STRING_WIDETAG") {
         out.push_str(&format!(
@@ -281,6 +334,9 @@ fn main() {
         "LISP_FEATURE_X86_64",
         "LISP_FEATURE_DARWIN_JIT",
         "LISP_FEATURE_SOFT_CARD_MARKS",
+        "LISP_FEATURE_CHENEYGC",
+        "LISP_FEATURE_GCC_TLS",
+        "LISP_FEATURE_RELOCATABLE_STATIC_SPACE",
         "LISP_FEATURE_C_STACK_IS_CONTROL_STACK",
         "LISP_FEATURE_ARM64",
         "LISP_FEATURE_ARM",

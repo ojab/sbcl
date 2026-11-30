@@ -37,6 +37,10 @@ mod math;
 mod murmur_hash;
 mod support;
 mod parse;
+mod regnames;
+// globals.c's non-threaded variant stays in C.
+#[cfg(lisp_feature_sb_thread)]
+mod globals;
 // runtime.c's option parsing: the win32 variant calls CommandLineToArgvW,
 // so it stays in C.
 #[cfg(not(lisp_feature_win32))]

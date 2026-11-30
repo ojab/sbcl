@@ -438,6 +438,19 @@ os_context_register_t* os_context_pc_addr(os_context_t* context) {
  * runtime.c, because standalone ldb links this file but not that one.) */
 FILE *sb_stdout(void) { return stdout; }
 
+/* get_sb_vm_thread() is a static inline in thread.h that reads a
+ * compiler- and target-specific TLS slot (__thread, pthread_getspecific
+ * or a Windows TLS slot), so the Rust parts of the runtime cannot reach
+ * it directly.  This is the externally visible form.  It lives here,
+ * rather than in thread.c, because standalone ldb links this file but not
+ * thread.c, and ldb needs it too (to inspect a target thread's
+ * registers); globals.c, its former home, is no longer compiled when the
+ * Rust runtime is enabled. */
+struct thread *sb_current_thread(void)
+{
+    return get_sb_vm_thread();
+}
+
 /* Purify's progress messages go to stderr, which the Rust code cannot
  * reach for the same reason it cannot reach stdout. */
 FILE *sb_stderr(void) { return stderr; }
