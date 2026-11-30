@@ -160,7 +160,7 @@ CPPFLAGS += -DSBCL_RUST_RUNTIME
 endif
 endif
 
-SRCS = $(C_SRC) ${ASSEM_SRC}
+SRCS = $(C_SRC) ${ASSEM_SRC} ldb.c
 
 OBJS = $(C_SRC:.c=.o) $(ASSEM_SRC:.S=.o) ../../tlsf-bsd/tlsf/tlsf.o $(RUST_OBJS)
 
@@ -189,11 +189,19 @@ endif
 
 targets: $(TARGET) $(OBJTARGET) $(LDB_TARGET) sbcl.mk
 
-LDB_OBJS = $(filter-out main.o interr.o runtime.o monitor.o thread.o stop-the-world.o safepoint.o,$(OBJS))
+# ldb is sbcl minus the pieces it provides for itself: ldb.c has main(), the
+# crash-dump loader and the runtime functions a process that does not start
+# Lisp has to stub out, and interr.c is compiled standalone for the same
+# reason.  Everything else, monitor.c's commands included, is the same object
+# file sbcl uses.
+LDB_OBJS = $(filter-out main.o interr.o runtime.o thread.o stop-the-world.o safepoint.o,$(OBJS))
+# ldb.o is not one of the shared objects, so it has no generated dependency
+# file; this is the one header it shares with monitor.c.
+ldb.o: ldb.c crash-dump.h
 ldb: $(LIBSBCL)
-	$(CC) -g $(CPPFLAGS) $(CFLAGS) -DSTANDALONE_LDB -c -o standalone-monitor.o monitor.c
+	$(CC) -g $(CPPFLAGS) $(CFLAGS) -c -o ldb.o ldb.c
 	$(CC) -g $(CPPFLAGS) $(CFLAGS) -DSTANDALONE_LDB -c -o standalone-interr.o interr.c
-	$(CC) $(LINKFLAGS) -o ldb standalone-monitor.o standalone-interr.o \
+	$(CC) $(LINKFLAGS) -o ldb ldb.o standalone-interr.o \
 		$(LDB_OBJS) $(LIBS)
 
 $(TARGET): $(LIBSBCL)
