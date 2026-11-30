@@ -26,6 +26,10 @@ mod offsets {
 #[cfg(lisp_feature_sb_thread)]
 mod coalesce;
 mod dynbind;
+// funcall.c's non-threaded, non-x86-64 variant (its callback trampoline
+// needs the static symbol linkage machinery) stays in C.
+#[cfg(any(lisp_feature_sb_thread, lisp_feature_x86_64))]
+mod funcall;
 mod hopscotch;
 mod hopscotch_objhash;
 mod math;

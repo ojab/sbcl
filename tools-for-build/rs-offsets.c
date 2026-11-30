@@ -62,6 +62,11 @@ int main(void)
     OFFSET(binding, symbol);
     SIZEOF(binding);
 
+    /* funcall.c, on builds whose control stack is not the C stack: the
+     * arguments are pushed where this thread's control_stack_pointer
+     * points. */
+    OFFSET(thread, control_stack_pointer);
+
     /* runtime.c: the structs passed to and from the Rust option parser,
      * and the flag it sets. */
     OFFSET(cmdline_options, core);

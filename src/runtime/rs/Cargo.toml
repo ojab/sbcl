@@ -41,6 +41,9 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     "cfg(lisp_feature_tls_load_indirect)",
     "cfg(lisp_feature_sb_ldb)",
     "cfg(lisp_feature_x86_64)",
+    "cfg(lisp_feature_c_stack_is_control_stack)",
+    "cfg(lisp_feature_arm64)",
+    "cfg(lisp_feature_arm)",
     "cfg(has_character_strings)",
 ] }
 

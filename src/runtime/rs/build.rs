@@ -198,6 +198,9 @@ fn main() {
         "LISP_FEATURE_TLS_LOAD_INDIRECT",
         "LISP_FEATURE_SB_LDB",
         "LISP_FEATURE_X86_64",
+        "LISP_FEATURE_C_STACK_IS_CONTROL_STACK",
+        "LISP_FEATURE_ARM64",
+        "LISP_FEATURE_ARM",
     ] {
         if has_feature(&text, feature) {
             // LISP_FEATURE_OS_PROVIDES_POSIX_SPAWN -> lisp_feature_posix_spawn

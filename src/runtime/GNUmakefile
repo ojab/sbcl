@@ -130,6 +130,12 @@ ifdef LISP_FEATURE_SB_THREAD
 # build keeps the C file.
 RUST_PORTED_SRC += dynbind.c
 endif
+ifneq ($(or $(LISP_FEATURE_SB_THREAD),$(LISP_FEATURE_X86_64)),)
+# funcall.c is ported for threaded and for x86-64 builds.  A build with
+# neither keeps the C file for its callback trampoline, which needs the
+# static symbol linkage machinery.
+RUST_PORTED_SRC += funcall.c
+endif
 ifndef LISP_FEATURE_WIN32
 # time.c's win32 variant is not ported.
 RUST_PORTED_SRC += time.c
