@@ -25,6 +25,11 @@
  * files for more information.
  */
 
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+
 #include "genesis/sbcl.h"
 #include "genesis/brothertree.h"
 #include "genesis/instance.h"
@@ -33,10 +38,11 @@
 #include "genesis/thread.h"
 #include "genesis/symbol.h"
 #include "lispregs.h"
+#include "os.h"
 #include "thread.h"
+#include "core.h"
+#include "runtime.h"
 
-#include <stddef.h>
-#include <stdio.h>
 
 #define OFFSET(type, field)                                             \
     printf("#define RUST_OFFSET_%s__%s %lu\n", #type, #field,            \
@@ -53,6 +59,20 @@ int main(void)
     OFFSET(binding, value);
     OFFSET(binding, symbol);
     SIZEOF(binding);
+
+    /* runtime.c: the structs passed to and from the Rust option parser,
+     * and the flag it sets. */
+    OFFSET(cmdline_options, core);
+    OFFSET(cmdline_options, argv);
+    OFFSET(cmdline_options, disable_lossage_handler_p);
+    OFFSET(cmdline_options, merge_core_pages);
+    SIZEOF(cmdline_options);
+    OFFSET(memsize_options, dynamic_space_size);
+    OFFSET(memsize_options, thread_control_stack_size);
+    OFFSET(memsize_options, thread_tls_bytes);
+    OFFSET(memsize_options, present_in_core);
+    SIZEOF(memsize_options);
+    SIZEOF(lisp_startup_options);
 
     /* parse.c: the saved signal contexts hang off the thread's extra
      * data, at an address computed from dynamic_values_bytes. */

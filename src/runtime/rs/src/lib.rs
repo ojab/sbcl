@@ -31,6 +31,10 @@ mod math;
 mod murmur_hash;
 mod support;
 mod parse;
+// runtime.c's option parsing: the win32 variant calls CommandLineToArgvW,
+// so it stays in C.
+#[cfg(not(lisp_feature_win32))]
+mod runtime;
 // run-program.c is unix-only (win32 has its own spawn in C).
 #[cfg(not(lisp_feature_win32))]
 mod run_program;

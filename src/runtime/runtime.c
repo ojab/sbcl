@@ -125,6 +125,7 @@ copied_realpath(const char *pathname)
 
 /* miscellaneous chattiness */
 
+#ifndef SBCL_RUST_RUNTIME
 static void
 print_help()
 {
@@ -180,6 +181,7 @@ BSD-style licenses.  See the CREDITS and COPYING files in the\n\
 distribution for more information.\n\
 ", SBCL_VERSION_STRING);
 }
+#endif /* !SBCL_RUST_RUNTIME */
 
 /* See SB-MANUAL:@FINDING-PARTS-OF-SBCL. Returns a malloced copy of
  * the core filename. */
@@ -293,6 +295,7 @@ search_for_executable(const char *argv0)
 }
 #endif /* LISP_FEATURE_WIN32 */
 
+#ifndef SBCL_RUST_RUNTIME
 static size_t
 parse_size_arg(char *arg, char *arg_name)
 {
@@ -323,6 +326,7 @@ parse_size_arg(char *arg, char *arg_name)
   res <<= power;
   return res;
 }
+#endif /* !SBCL_RUST_RUNTIME */
 
 #ifdef LISP_FEATURE_WIN32
     wchar_t
@@ -333,6 +337,7 @@ parse_size_arg(char *arg, char *arg_name)
 
 char *core_string;
 
+#ifndef SBCL_RUST_RUNTIME
 static void print_environment(int argc, char *argv[], char *envp[])
 {
     int n = 0;
@@ -348,6 +353,7 @@ static void print_environment(int argc, char *argv[], char *envp[])
         ++n;
     }
 }
+#endif /* !SBCL_RUST_RUNTIME */
 
 char * sb_realpath (char *);
 char *dir_name(char *path) {
@@ -378,18 +384,7 @@ char *dir_name(char *path) {
 
 struct lisp_startup_options lisp_startup_options;
 
-struct cmdline_options {
-    char *core;
-#ifdef LISP_FEATURE_WIN32
-    wchar_t
-#else
-    char
-#endif
-     **argv;
-    bool disable_lossage_handler_p;
-    int merge_core_pages;
-};
-
+#ifndef SBCL_RUST_RUNTIME
 static int is_memsize_arg(char *argv[], int argi, int argc, int *merge_core_pages)
 {
     char *arg = argv[argi];
@@ -615,6 +610,12 @@ parse_argv(struct memsize_options memsize_options,
     o.merge_core_pages = merge_core_pages;
     return o;
 }
+
+#else
+/* Provided by the Rust runtime (rs/src/runtime.rs). */
+struct cmdline_options parse_argv(struct memsize_options, int, char **, char **, char *);
+void print_banner(void);
+#endif
 
 void dyndebug_init(void);
 

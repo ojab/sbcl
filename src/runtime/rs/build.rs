@@ -33,6 +33,19 @@ fn find_define(text: &str, name: &str) -> Option<u64> {
 
 /// Collect every `#define RUST_<NAME> <value>` into a Rust constant of
 /// the same name.
+/// Find a `#define NAME "literal"` and return the contents of the quotes.
+fn find_string_define<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        if it.next() == Some("#define") && it.next() == Some(name) {
+            let rest = line.split_once(name)?.1.trim();
+            let rest = rest.strip_prefix('"')?.split('"').next()?;
+            return Some(rest);
+        }
+    }
+    None
+}
+
 fn offsets_module(text: &str) -> String {
     let mut out = String::new();
     for line in text.lines() {
@@ -110,6 +123,15 @@ fn main() {
             .unwrap_or_else(|| panic!("{} not found in {}", name, HEADER));
         out.push_str(&format!("pub const {}: u32 = {};\n", name, val));
     }
+    // The runtime's own version string, for print_version and the banner.
+    let version = find_string_define(&text, "SBCL_VERSION_STRING")
+        .unwrap_or_else(|| panic!("SBCL_VERSION_STRING not found in {}", HEADER));
+    assert!(!version.contains(['"', '\\']), "unexpected version string {version}");
+    out.push_str(&format!(
+        "pub const SBCL_VERSION_STRING: &str = \"{}\";\n",
+        version
+    ));
+
     // Present only in builds with full Unicode support.
     if let Some(val) = find_define(&text, "SIMPLE_CHARACTER_STRING_WIDETAG") {
         out.push_str(&format!(
@@ -158,6 +180,8 @@ fn main() {
         "LISP_FEATURE_ANDROID",
         "LISP_FEATURE_HAIKU",
         "LISP_FEATURE_SVR4",
+        "LISP_FEATURE_TLS_LOAD_INDIRECT",
+        "LISP_FEATURE_SB_LDB",
     ] {
         if has_feature(&text, feature) {
             // LISP_FEATURE_OS_PROVIDES_POSIX_SPAWN -> lisp_feature_posix_spawn

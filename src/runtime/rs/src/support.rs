@@ -41,6 +41,50 @@ pub fn lose(msg: &'static [u8]) -> ! {
     }
 }
 
+/// lose() with the one string argument its message needs (a "%s").
+/// Never returns.
+pub fn lose_str(msg: &'static [u8], arg: *const core::ffi::c_char) -> ! {
+    // SAFETY: as for lose(); the message's single format directive
+    // matches the one argument passed.
+    #[cfg(not(test))]
+    // SAFETY: per the enclosing function's contract.
+    unsafe {
+        unsafe extern "C" {
+            fn lose(fmt: *const core::ffi::c_char, ...) -> !;
+        }
+        lose(msg.as_ptr() as *const core::ffi::c_char, arg)
+    }
+    #[cfg(test)]
+    {
+        let _ = arg;
+        lose(msg)
+    }
+}
+
+/// lose() with two string arguments, for a "%s" ... "%s" message.
+/// Never returns.
+pub fn lose_str2(
+    msg: &'static [u8],
+    arg1: *const core::ffi::c_char,
+    arg2: *const core::ffi::c_char,
+) -> ! {
+    // SAFETY: as for lose(); the message's two format directives match
+    // the two arguments passed.
+    #[cfg(not(test))]
+    // SAFETY: per the enclosing function's contract.
+    unsafe {
+        unsafe extern "C" {
+            fn lose(fmt: *const core::ffi::c_char, ...) -> !;
+        }
+        lose(msg.as_ptr() as *const core::ffi::c_char, arg1, arg2)
+    }
+    #[cfg(test)]
+    {
+        let (_, _) = (arg1, arg2);
+        lose(msg)
+    }
+}
+
 /// lose() with the one integer argument its message needs (e.g. "%d").
 /// Never returns.
 pub fn lose_int(msg: &'static [u8], value: i32) -> ! {

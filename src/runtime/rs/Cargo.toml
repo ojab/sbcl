@@ -38,6 +38,8 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     "cfg(lisp_feature_android)",
     "cfg(lisp_feature_haiku)",
     "cfg(lisp_feature_svr4)",
+    "cfg(lisp_feature_tls_load_indirect)",
+    "cfg(lisp_feature_sb_ldb)",
     "cfg(has_character_strings)",
 ] }
 

@@ -432,6 +432,12 @@ os_context_register_t* os_context_pc_addr(os_context_t* context) {
     return (os_context_register_t*)&(OS_CONTEXT_PC(context));
 }
 
+/* The Rust runtime prints through the C library's stdout rather than
+ * opening the descriptor itself, so that its output is buffered and
+ * ordered with whatever the C code prints.  (In os-common.c, not
+ * runtime.c, because standalone ldb links this file but not that one.) */
+FILE *sb_stdout(void) { return stdout; }
+
 void *checked_malloc(size_t size)
 {
     void* result = malloc(size);

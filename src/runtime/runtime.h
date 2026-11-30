@@ -15,6 +15,7 @@
 #include "lispobj.h"
 
 #include <signal.h>
+#include <stdbool.h>
 #if defined(LISP_FEATURE_SB_THREAD) && !defined(LISP_FEATURE_WIN32)
 # include <pthread.h>
 #endif
@@ -106,6 +107,23 @@ extern struct dyndebug_config {
 
 extern void *checked_malloc (size_t size);
 extern char *copied_string (char *string);
+
+/* What parse_argv() found: the core to load, the argument vector to pass
+ * to Lisp (after the runtime's own options are stripped), and the two
+ * flags that initialize_lisp acts on.  Rust mirrors this struct (see
+ * rs/src/runtime.rs), and the offset assertions there are checked
+ * against the offsets emitted from this definition by rs-offsets.c. */
+struct cmdline_options {
+    char *core;
+#ifdef LISP_FEATURE_WIN32
+    wchar_t
+#else
+    char
+#endif
+        **argv;
+    bool disable_lossage_handler_p;
+    int merge_core_pages;
+};
 
 /* Even with just -O1, gcc optimizes the jumps in this "loop" away
  * entirely, giving the ability to define WITH-FOO-style macros. */
