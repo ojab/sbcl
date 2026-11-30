@@ -44,11 +44,17 @@
 #include "genesis/package.h"
 #include "genesis/split-ordered-list.h"
 #include "genesis/thread.h"
+#include "genesis/unwind-block.h"
+#include "genesis/static-symbols.h"
+#include "genesis/hash-table.h"
+#include "crash-dump.h"
+#include "genesis/instance.h"
 #include "genesis/symbol.h"
 #include "genesis/static-symbols.h"
 #include "genesis/tagnames.h"
 #include "lispregs.h"
 #include "os.h"
+#include "gc.h"
 #include "thread.h"
 #include "core.h"
 #include "os.h"
@@ -120,6 +126,41 @@ int main(void)
 #else
     printf("#define RUST_ADDRESS_SANITIZER 0\n");
 #endif
+    /* monitor.c: the layout and hash-table fields its dump commands read. */
+    OFFSET(layout, clos_hash);
+    OFFSET(layout, invalid);
+    printf("#define RUST_LAYOUT_LAYOUT_ID %d\n", LAYOUT_LAYOUT_ID);
+    OFFSET(hash_table, sw__hash_fun_state);
+    OFFSET(hash_table, pairs);
+    OFFSET(hash_table, index_vector);
+    OFFSET(hash_table, next_vector);
+    OFFSET(hash_table, hash_vector);
+    OFFSET(hash_table, test_fun);
+    OFFSET(hash_table, hash_fun);
+    OFFSET(hash_table, _count);
+
+    /* ldb.c: the crash dump's preamble, which rs/src/ldb.rs reads. */
+    printf("#define RUST_SIZEOF_OS_CONTEXT %lu\n", (unsigned long)sizeof(os_context_t));
+    printf("#define RUST_LISP_LINKAGE_SPACE_SIZE %lu\n",
+           (unsigned long)LISP_LINKAGE_SPACE_SIZE);
+    printf("#define RUST_STATE_DEAD %d\n", STATE_DEAD);
+    printf("#define RUST_REG_SP %d\n", reg_SP);
+    /* struct page and struct fixedobj_page come with gc.h; the crash dump's
+     * writer measures the page table by them, and the stack scan asks whether
+     * a page holds code. */
+    printf("#define RUST_SIZEOF_PAGE %lu\n", (unsigned long)sizeof(struct page));
+    printf("#define RUST_OFFSET_page__type %lu\n",
+           (unsigned long)offsetof(struct page, type));
+    printf("#define RUST_PAGE_TYPE_MASK %d\n", PAGE_TYPE_MASK);
+    printf("#define RUST_PAGE_TYPE_CODE %d\n", PAGE_TYPE_CODE);
+    printf("#define RUST_SIZEOF_FIXEDOBJ_PAGE %lu\n",
+           (unsigned long)sizeof(struct fixedobj_page));
+    printf("#define RUST_SIZEOF_thread %lu\n", (unsigned long)sizeof(struct thread));
+    OFFSET(thread, prev);
+    printf("#define RUST_SIZEOF_CRASH_PREAMBLE %zu\n", sizeof(struct crash_preamble));
+    printf("#define RUST_SIZEOF_CRASH_THREAD_PREAMBLE %zu\n",
+           sizeof(struct crash_thread_preamble));
+
     OFFSET(thread, control_stack_start);
     OFFSET(thread, control_stack_end);
     OFFSET(thread, alien_stack_start); /* binding_stack_start is above */
@@ -148,6 +189,34 @@ int main(void)
     OFFSET(defstruct_description, slots);
     OFFSET(defstruct_slot_description, bits);
     OFFSET(simple_fun, header);
+    /* monitor.c: what the command layer reads directly now that its C
+     * shims are gone - the thread's stacks and allocation regions, its
+     * catch blocks, a hash table's flags, and the TLS offsets. */
+    OFFSET(thread, os_thread);
+    OFFSET(thread, state_word);
+    OFFSET(thread, lisp_thread);
+    OFFSET(thread, boxed_tlab);
+    OFFSET(thread, cons_tlab);
+    OFFSET(thread, symbol_tlab);
+    OFFSET(thread, mixed_tlab);
+    OFFSET(thread, sys_cons_tlab);
+    OFFSET(thread, sys_mixed_tlab);
+    OFFSET(alloc_region, start_addr);
+    OFFSET(alloc_region, end_addr);
+    OFFSET(alloc_region, free_pointer);
+    SIZEOF(alloc_region);
+    OFFSET(catch_block, uwp);
+    OFFSET(catch_block, cfp);
+    OFFSET(catch_block, entry_pc);
+    OFFSET(catch_block, previous_catch);
+    OFFSET(catch_block, tag);
+    OFFSET(thread_instance, _name);
+    OFFSET(fdefn, fun);
+    OFFSET(hash_table, uw_flags);
+    printf("#define RUST_TLS_FREE_INTERRUPT_CONTEXT_INDEX %d\n",
+           FREE_INTERRUPT_CONTEXT_INDEX_tlsindex);
+    printf("#define RUST_TLS_CURRENT_CATCH_BLOCK %d\n", CURRENT_CATCH_BLOCK_tlsindex);
+
     /* print.c: the symbol and fdefn fields the printer reads for names,
      * packages, linkage and TLS, and the constant LISP_T. */
     OFFSET(symbol, fdefn);
@@ -280,6 +349,12 @@ int main(void)
     printf("#define RUST_T_SYMBOL_SLOTS_END_OFFSET %lu\n",
            (unsigned long)((lispobj)T_SYMBOL_SLOTS_END - (lispobj)STATIC_SPACE_START));
 #endif
+    /* The FREE_TLS_INDEX symbol holds a thread's TLS length in its value slot;
+     * the writer reads it, so the symbol's place in static space is emitted
+     * the same way NIL's is - as an integer difference the compiler folds. */
+    printf("#define RUST_FREE_TLS_INDEX_OFFSET %lu\n",
+           (unsigned long)((lispobj)FREE_TLS_INDEX - (lispobj)LOWTAG_MASK
+                           - (lispobj)STATIC_SPACE_START));
     /* Derive the packed widetag masks rather than copying their
      * literals, so that a change in gc-tables.h is picked up here.
      */

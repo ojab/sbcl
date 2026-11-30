@@ -476,6 +476,12 @@ struct thread *sb_current_thread(void)
     return get_sb_vm_thread();
 }
 
+/* monitor.c's `gc_and_save` has to point the runtime at the thread it is
+ * about to save; the Rust monitor calls this rather than naming current_thread,
+ * which is __thread. */
+void sb_assign_current_thread(struct thread *thread) { current_thread = thread; }
+
+
 /* Purify's progress messages go to stderr, which the Rust code cannot
  * reach for the same reason it cannot reach stdout. */
 FILE *sb_stderr(void) { return stderr; }

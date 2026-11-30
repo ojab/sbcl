@@ -221,7 +221,7 @@ pub unsafe extern "C" fn dyndebug_init() {
 // ------------------------------------------------------------------
 // Predicates and field readers over a tagged object.
 
-fn lowtag_of(obj: Lispobj) -> usize {
+pub fn lowtag_of(obj: Lispobj) -> usize {
     obj & LOWTAG_MASK as usize
 }
 

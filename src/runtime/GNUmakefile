@@ -74,7 +74,8 @@ COMMON_SRC = alloc.c arena.c backtrace.c breakpoint.c coalesce.c	\
 	coreparse.c dynbind.c funcall.c gc-common.c globals.c		\
 	hopscotch.c hopscotch-objhash.c interr.c interrupt.c	\
 	largefile.c main.c				\
-	math.c monitor.c murmur_hash.c os-common.c                      \
+	math.c monitor.c murmur_hash.c                    \
+	os-common.c                                                     \
 	print.c time.c                                                  \
 	regnames.c runtime.c safepoint.c save.c                         \
 	sc-offset.c search.c stringspace.c thread.c stop-the-world.c    \
@@ -179,6 +180,23 @@ $(RUST_OBJ): $(RUST_LIB)
 	$(CC) -r -nostdlib $(RUST_WHOLE_ARCHIVE) $(RUST_LIB) \
 	  $(RUST_WHOLE_ARCHIVE_END) -o $@
 
+# ldb needs the library built with the ldb feature (it adds main()), which
+# sbcl must not have in it at all: a second main() and the whole-archive link
+# do not agree.  So it is a second build, into its own target directory, and
+# only the ldb target uses it.
+RUST_LDB_DIR = rs/target-ldb
+RUST_LDB_LIB = $(RUST_LDB_DIR)/$(RUST_PROFILE_DIR)/libsbcl_rust_runtime.a
+RUST_LDB_OBJ = $(RUST_LDB_DIR)/$(RUST_PROFILE_DIR)/sbcl_rust_runtime.o
+
+$(RUST_LDB_LIB): $(wildcard rs/Cargo.toml rs/.cargo/config.toml rs/src/*.rs) \
+		$(RUST_OFFSETS_H)
+	cd rs && cargo build $(RUST_CARGO_FLAGS) --features ldb \
+		--target-dir $(patsubst rs/%,%,$(RUST_LDB_DIR))
+
+$(RUST_LDB_OBJ): $(RUST_LDB_LIB)
+	$(CC) -r -nostdlib $(RUST_WHOLE_ARCHIVE) $(RUST_LDB_LIB) \
+	  $(RUST_WHOLE_ARCHIVE_END) -o $@
+
 LIBS = ${OS_LIBS} $(LDLIBS) -lm
 
 ifdef LISP_FEATURE_SB_SAFEPOINT
@@ -189,20 +207,32 @@ endif
 
 targets: $(TARGET) $(OBJTARGET) $(LDB_TARGET) sbcl.mk
 
-# ldb is sbcl minus the pieces it provides for itself: ldb.c has main(), the
-# crash-dump loader and the runtime functions a process that does not start
-# Lisp has to stub out, and interr.c is compiled standalone for the same
-# reason.  Everything else, monitor.c's commands included, is the same object
-# file sbcl uses.
-LDB_OBJS = $(filter-out main.o interr.o runtime.o thread.o stop-the-world.o safepoint.o,$(OBJS))
+# ldb is sbcl minus the pieces it provides for itself: main(), the crash-dump
+# loader and the runtime functions a process that does not start Lisp has to
+# stub out.  Those are rs/src/ldb.rs when the runtime is Rust and ldb.c when it
+# is not; interr.c is compiled standalone either way, and everything else,
+# monitor.c's commands included, is the same object file sbcl uses.
+ifeq ($(USE_RUST_RUNTIME),yes)
+LDB_OBJS = $(filter-out main.o interr.o runtime.o thread.o stop-the-world.o \
+	safepoint.o,$(filter-out $(RUST_OBJ),$(OBJS)))
+else
+LDB_OBJS = $(filter-out main.o interr.o runtime.o thread.o stop-the-world.o \
+	safepoint.o,$(OBJS))
+endif
 # ldb.o is not one of the shared objects, so it has no generated dependency
 # file; this is the one header it shares with monitor.c.
 ldb.o: ldb.c crash-dump.h
-ldb: $(LIBSBCL)
+ldb: $(LIBSBCL) $(if $(filter yes,$(USE_RUST_RUNTIME)),$(RUST_LDB_OBJ))
+ifeq ($(USE_RUST_RUNTIME),yes)
+	$(CC) -g $(CPPFLAGS) $(CFLAGS) -DSTANDALONE_LDB -c -o standalone-interr.o interr.c
+	$(CC) $(LINKFLAGS) -o ldb standalone-interr.o \
+		$(RUST_LDB_OBJ) $(LDB_OBJS) $(LIBS)
+else
 	$(CC) -g $(CPPFLAGS) $(CFLAGS) -c -o ldb.o ldb.c
 	$(CC) -g $(CPPFLAGS) $(CFLAGS) -DSTANDALONE_LDB -c -o standalone-interr.o interr.c
 	$(CC) $(LINKFLAGS) -o ldb ldb.o standalone-interr.o \
 		$(LDB_OBJS) $(LIBS)
+endif
 
 $(TARGET): $(LIBSBCL)
 	$(CC) ${LINKFLAGS} -o $@ $(USE_LIBSBCL) $(LIBS)

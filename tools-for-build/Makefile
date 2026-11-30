@@ -17,6 +17,13 @@ LDLIBS:=$(OS_LIBS)
 
 all: grovel-headers determine-endianness where-is-mcontext mmap-rwx avx2 rs-offsets
 
+# rs-offsets needs gc.h for the page table's layout, and gc.h's inline helpers
+# mention runtime globals that this tool has no business linking.  Dropping
+# unused sections keeps those references out of the executable.
+rs-offsets: rs-offsets.c
+	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ $< \
+		$(LDFLAGS) -Wl,--gc-sections $(LDLIBS)
+
 clean:
 	rm -f *.o grovel-headers determine-endianness where-is-mcontext mmap-rwx avx2
 	rm -f rs-offsets

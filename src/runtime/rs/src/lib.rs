@@ -29,10 +29,13 @@ mod coalesce;
 mod dynbind;
 // funcall.c's non-threaded, non-x86-64 variant (its callback trampoline
 // needs the static symbol linkage machinery) stays in C.
+mod crash_dump;
 #[cfg(any(lisp_feature_sb_thread, lisp_feature_x86_64))]
 mod funcall;
 mod hopscotch;
 mod hopscotch_objhash;
+#[cfg(feature = "ldb")]
+mod ldb;
 mod math;
 mod murmur_hash;
 mod support;
@@ -101,4 +104,3 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
 extern "C" fn rust_eh_personality() {}
-

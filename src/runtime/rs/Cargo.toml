@@ -15,11 +15,20 @@ publish = false
 crate-type = ["staticlib"]
 
 # Custom cfgs emitted by build.rs from genesis/sbcl.h
+[features]
+default = []
+# ldb.c: the standalone debugger's loader and main().  A second main() in the
+# same library would be one too many for sbcl, so it is behind a feature and
+# the ldb target builds the library with it.
+ldb = []
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
     "cfg(lisp_feature_generational)",
     "cfg(lisp_feature_sb_safepoint)",
     "cfg(lisp_feature_little_endian)",
+    "cfg(lisp_feature_mark_region_gc)",
+    "cfg(lisp_feature_backtrace_on_signal)",
     "cfg(lisp_feature_linux)",
     "cfg(lisp_feature_bsd)",
     "cfg(lisp_feature_win32)",
