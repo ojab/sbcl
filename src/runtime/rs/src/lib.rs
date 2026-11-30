@@ -22,6 +22,9 @@ mod offsets {
     include!(concat!(env!("OUT_DIR"), "/offsets.rs"));
 }
 
+// dynbind.c's threaded variant; the single-threaded one stays in C.
+#[cfg(lisp_feature_sb_thread)]
+mod dynbind;
 mod hopscotch;
 mod hopscotch_objhash;
 mod math;

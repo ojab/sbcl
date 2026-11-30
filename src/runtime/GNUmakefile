@@ -128,6 +128,11 @@ RUST_OFFSETS_TOOL = ../../tools-for-build/rs-offsets
 # SB_CORE_COMPRESSION).  The codec lives in var-io-codec.c.
 RUST_PORTED_SRC = murmur_hash.c math.c hopscotch.c hopscotch-objhash.c \
 	var-io-codec.c parse-tokens.c
+ifdef LISP_FEATURE_SB_THREAD
+# Only the threaded variant of dynbind.c is ported; the single-threaded
+# build keeps the C file.
+RUST_PORTED_SRC += dynbind.c
+endif
 ifndef LISP_FEATURE_WIN32
 # time.c's win32 variant is not ported.
 RUST_PORTED_SRC += time.c
