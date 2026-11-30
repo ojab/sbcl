@@ -8,6 +8,10 @@
 //! Each ported C file gets one module named after it.
 
 #![no_std]
+// The ldb build has no startup driver: initialize_lisp and the constants it
+// uses are compiled out, which leaves those items unreferenced.  Allowing
+// dead code there is cheaper to read than a cfg on each one.
+#![cfg_attr(feature = "ldb", allow(dead_code))]
 
 /// Constants and feature flags extracted from genesis/sbcl.h by
 /// build.rs.

@@ -30,6 +30,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <signal.h>
 #include <sys/mman.h> /* MADV_GUARD_INSTALL, where the kernel has it */
 
 #include "genesis/sbcl.h"
@@ -144,6 +145,10 @@ int main(void)
     printf("#define RUST_LISP_LINKAGE_SPACE_SIZE %lu\n",
            (unsigned long)LISP_LINKAGE_SPACE_SIZE);
     printf("#define RUST_STATE_DEAD %d\n", STATE_DEAD);
+    /* runtime.c's startup driver installs its interrupt handlers by these
+     * numbers, which come from the OS headers rather than from a guess. */
+    printf("#define RUST_SIG_STOP_FOR_GC %d\n", SIG_STOP_FOR_GC);
+    printf("#define RUST_SIGURG %d\n", SIGURG);
     printf("#define RUST_REG_SP %d\n", reg_SP);
     /* struct page and struct fixedobj_page come with gc.h; the crash dump's
      * writer measures the page table by them, and the stack scan asks whether
@@ -156,6 +161,9 @@ int main(void)
     printf("#define RUST_SIZEOF_FIXEDOBJ_PAGE %lu\n",
            (unsigned long)sizeof(struct fixedobj_page));
     printf("#define RUST_SIZEOF_thread %lu\n", (unsigned long)sizeof(struct thread));
+    /* runtime.c: the startup driver returns one struct and stores another. */
+    printf("#define RUST_SIZEOF_INITFUNCTIONS %lu\n", (unsigned long)sizeof(struct initfunctions));
+    printf("#define RUST_SIZEOF_TIMESPEC %lu\n", (unsigned long)sizeof(struct timespec));
     OFFSET(thread, prev);
     printf("#define RUST_SIZEOF_CRASH_PREAMBLE %zu\n", sizeof(struct crash_preamble));
     printf("#define RUST_SIZEOF_CRASH_THREAD_PREAMBLE %zu\n",

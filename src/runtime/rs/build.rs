@@ -224,6 +224,7 @@ fn main() {
         "SHORT_HEADER_MAX_WORDS",
         "READ_ONLY_CORE_SPACE_ID",
         "STATIC_CORE_SPACE_ID",
+        "GC_STRATEGY_ID",
         "PERMGEN_CORE_SPACE_ID",
         "DYNAMIC_CORE_SPACE_ID",
         "IMMOBILE_TEXT_CORE_SPACE_ID",

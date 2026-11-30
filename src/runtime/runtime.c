@@ -838,7 +838,9 @@ initialize_lisp(int argc, char *argv[], char *envp[])
     return 0;
 }
 
+#ifndef SBCL_RUST_RUNTIME
 int lisp_gc_strategy_id() { return GC_STRATEGY_ID; }
+#endif
 
 /**
  * Convert UTF-8 to UCS4 assuming adequate output space and well-formed input.
@@ -847,6 +849,7 @@ int lisp_gc_strategy_id() { return GC_STRATEGY_ID; }
  *  output - VECTOR-SAP of the resulting Lisp SIMPLE-CHARACTER-STRING
  * Returns the number of UCS4 characters placed into 'output'
  */
+#ifndef SBCL_RUST_RUNTIME
 size_t utf8_into_simple_character_string(const uint8_t* input, size_t in_len, uint32_t* output)
 {
     const uint8_t* in = input;
@@ -873,3 +876,4 @@ size_t utf8_into_simple_character_string(const uint8_t* input, size_t in_len, ui
     }
     return output - out_start;
 }
+#endif /* !SBCL_RUST_RUNTIME */

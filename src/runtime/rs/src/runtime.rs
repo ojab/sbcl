@@ -46,11 +46,17 @@ pub struct MemSizeOptions {
     present_in_core: c_int,
 }
 
-/// Must match `struct lisp_startup_options` in globals.h.
+/// Must match `struct lisp_startup_options` in globals.h.  The C runtime used
+/// to define the one instance; save.c and the core reader refer to it by name.
 #[repr(C)]
-struct LispStartupOptions {
-    noinform: c_char,
+pub struct LispStartupOptions {
+    pub noinform: c_char,
 }
+
+/// `lisp_startup_options`: whether the banner is suppressed, which an embedded
+/// core asks for.
+#[unsafe(no_mangle)]
+pub static mut lisp_startup_options: LispStartupOptions = LispStartupOptions { noinform: 0 };
 
 // Make sure the mirrors above still agree with the C definitions, whose
 // offsets rs-offsets.c emits from the actual headers.
@@ -88,7 +94,7 @@ unsafe extern "C" {
     // globals.h, and the values the option parser sets.
     static mut dynamic_space_size: usize;
     static mut thread_control_stack_size: c_uint;
-    static mut lisp_startup_options: LispStartupOptions;
+    
     // thread.h
     static mut dynamic_values_bytes: c_int;
     // interr.h
@@ -1129,5 +1135,371 @@ mod tests {
     fn zero_is_out_of_range() {
         // SAFETY: as above.
         unsafe { parse_size_arg(c"0".as_ptr(), c"--size".as_ptr()) };
+    }
+}
+
+/// `lisp_gc_strategy_id()`: which GC the core was built for, so that a core
+/// and a runtime that disagree say so instead of misbehaving.
+#[unsafe(no_mangle)]
+pub extern "C" fn lisp_gc_strategy_id() -> c_int {
+    crate::genesis::GC_STRATEGY_ID as c_int
+}
+
+/// `utf8_into_simple_character_string()`: decode UTF-8 into a Lisp string's
+/// storage, assuming the output is long enough and the input well-formed.
+///
+/// # Safety
+///
+/// INPUT must be readable for IN_LEN bytes, and OUTPUT writable for as many
+/// `u32` characters as the input has.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf8_into_simple_character_string(
+    input: *const u8,
+    in_len: usize,
+    output: *mut u32,
+) -> usize {
+    debug_assert!(!input.is_null(), "input must be non-null");
+    debug_assert!(!output.is_null(), "output must be non-null");
+    // SAFETY: per the contract.
+    unsafe {
+        let mut in_ = input;
+        let end = input.add(in_len);
+        let out_start = output;
+        let mut out = output;
+        while in_ < end {
+            let first = *in_;
+            in_ = in_.add(1);
+            let c: u32;
+            if first < 0x80 {
+                // 1-byte sequence (0xxxxxxx)
+                c = first as u32;
+            } else if first < 0xE0 {
+                // 2-byte sequence (110xxxxx 10xxxxxx)
+                c = ((first as u32 & 0x1F) << 6) | (*in_ as u32 & 0x3F);
+                in_ = in_.add(1);
+            } else if first < 0xF0 {
+                // 3-byte sequence (1110xxxx 10xxxxxx 10xxxxxx)
+                c = ((first as u32 & 0x0F) << 12)
+                    | ((*in_ as u32 & 0x3F) << 6)
+                    | (*in_.add(1) as u32 & 0x3F);
+                in_ = in_.add(2);
+            } else {
+                // 4-byte sequence (11110xxx 10xxxxxx 10xxxxxx 10xxxxxx)
+                c = ((first as u32 & 0x07) << 18)
+                    | ((*in_ as u32 & 0x3F) << 12)
+                    | ((*in_.add(1) as u32 & 0x3F) << 6)
+                    | (*in_.add(2) as u32 & 0x3F);
+                in_ = in_.add(3);
+            }
+            *out = c;
+            out = out.add(1);
+        }
+        out.offset_from(out_start) as usize
+    }
+}
+
+// ------------------------------------------------------------------
+// initialize_lisp: the startup driver.
+
+/// `sbcl_runtime`: the path this executable was started from, if it can be
+/// found.  os-common.c and the core reader refer to it by name.
+#[unsafe(no_mangle)]
+pub static mut sbcl_runtime: *mut c_char = core::ptr::null_mut();
+
+/// `core_string`: the core file the image was started from, which Lisp reads
+/// back through an alien.
+#[unsafe(no_mangle)]
+pub static mut core_string: *mut c_char = core::ptr::null_mut();
+
+/// `posix_argv`: the argv Lisp sees, after the runtime's own options are
+/// removed from it.
+#[unsafe(no_mangle)]
+pub static mut posix_argv: *mut *mut c_char = core::ptr::null_mut();
+
+/// `lisp_init_time`: when the runtime started, which Lisp subtracts to get an
+/// uptime (src/code/unix.lisp reads it as a struct timespec).
+#[unsafe(no_mangle)]
+pub static mut lisp_init_time: Timespec = Timespec { tv_sec: 0, tv_nsec: 0 };
+
+/// `struct timespec`, as the C library and `(struct timespec)` in Lisp see it.
+#[repr(C)]
+pub struct Timespec {
+    pub tv_sec: i64,
+    pub tv_nsec: i64,
+}
+
+/// `struct initfunctions`: what load_core_file hands back - the initial
+/// function and the linkage vector the alien runtime is built from.
+#[repr(C)]
+pub struct InitFunctions {
+    pub c_linkage_count: crate::support::Lispobj,
+    pub c_linkage_vector: crate::support::Lispobj,
+    pub tls_map_starting_offset: crate::support::Lispobj,
+    pub lispfun: crate::support::Lispobj,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<InitFunctions>() == crate::offsets::SIZEOF_INITFUNCTIONS,
+    "InitFunctions does not match struct initfunctions"
+);
+const _: () = assert!(
+    core::mem::size_of::<Timespec>() == crate::offsets::SIZEOF_TIMESPEC,
+    "Timespec does not match struct timespec"
+);
+
+unsafe extern "C" {
+    fn clock_gettime(clock_id: c_int, tp: *mut Timespec) -> c_int;
+    fn os_preinit(argv: *mut *mut c_char, envp: *mut *mut c_char) -> bool;
+    fn interrupt_init();
+    fn pthread_sigmask(how: c_int, set: *const SigSet, old: *mut SigSet) -> c_int;
+    static blockable_sigset: SigSet;
+    fn os_get_runtime_executable_path() -> *mut c_char;
+    fn search_for_embedded_core(
+        filename: *mut c_char,
+        memsize_options: *mut MemSizeOptions,
+    ) -> i64;
+    fn os_init();
+    fn allocate_hardwired_spaces(exec: c_int);
+    fn gc_init();
+    fn load_core_file(file: *mut c_char, file_offset: i64, merge_core_pages: c_int) -> InitFunctions;
+    fn tzset();
+    fn enable_lossage_handler();
+    static mut undefined_alien_address: *mut c_void;
+    static os_reported_page_size: usize;
+    fn os_link_runtime(vector: crate::support::Lispobj, count: crate::support::Lispobj);
+    fn write_protect_immobile_space();
+    #[cfg(lisp_feature_sb_safepoint)]
+    fn safepoint_init();
+    fn arch_install_interrupt_handlers();
+    fn os_install_interrupt_handlers();
+    fn ll_install_handler(signal: c_int, handler: *mut c_void);
+    fn create_main_lisp_thread(lispfun: crate::support::Lispobj);
+    fn free(ptr: *mut c_void);
+    fn strcmp(a: *const c_char, b: *const c_char) -> c_int;
+    fn fflush(stream: *mut c_void) -> c_int;
+    fn os_alloc_gc_space(
+        space_id: c_int,
+        attributes: c_int,
+        addr: *mut u8,
+        length: usize,
+    ) -> *mut u8;
+    fn sb_query_os_page_size();
+    #[cfg(lisp_feature_sb_safepoint)]
+    fn thruption_handler();
+    #[cfg(all(not(lisp_feature_sb_safepoint), lisp_feature_sb_thread))]
+    fn sig_stop_for_gc_handler();
+}
+
+/// `sigset_t`, as glibc declares it (1024 bits).
+#[repr(C)]
+pub struct SigSet([u64; 16]);
+
+const SIG_SETMASK: c_int = 2;
+
+const SIG_STOP_FOR_GC: c_int = crate::offsets::SIG_STOP_FOR_GC as c_int;
+const CLOCK_MONOTONIC_COARSE: c_int = 6;
+const MOVABLE: c_int = 2;
+const IS_GUARD_PAGE: c_int = 8;
+const BACKEND_PAGE_BYTES: usize = 4096;
+const CONTROL_STACK_ALIGNMENT_BYTES: usize = 16;
+
+/// `initialize_lisp`: from argc to Lisp.  Everything the port has built is
+/// started here, in the C order, because the order is what the runtime's
+/// initial state depends on.
+///
+/// # Safety
+///
+/// The process's entry point, called once.
+///
+/// Not part of the standalone debugger's library: ldb has its own main, and
+/// the pieces this drives are not linked into it.
+#[cfg(not(feature = "ldb"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn initialize_lisp(
+    argc: c_int,
+    argv: *mut *mut c_char,
+    envp: *mut *mut c_char,
+) -> c_int {
+    debug_assert!(!argv.is_null(), "argv must be non-null");
+    // SAFETY: per the contract.
+    unsafe {
+        clock_gettime(CLOCK_MONOTONIC_COARSE, &raw mut lisp_init_time);
+
+        let mut core: *mut c_char = core::ptr::null_mut();
+        let mut embedded_core_offset: i64 = 0;
+
+        // Only the flag says whether a core's own sizes were found; the
+        // sizes themselves live in the runtime's globals.
+        let mut memsize_options: MemSizeOptions = core::mem::zeroed();
+        memsize_options.present_in_core = 0;
+        sb_query_os_page_size();
+
+        let have_hardwired_spaces = os_preinit(argv, envp);
+
+        interrupt_init();
+        // SETMASK rather than BLOCK, to clear the inherited sigmask.
+        pthread_sigmask(SIG_SETMASK, &raw const blockable_sigset, core::ptr::null_mut());
+
+        // Does this executable have an embedded core?  That also populates the
+        // runtime options the core carries.
+        sbcl_runtime = os_get_runtime_executable_path();
+        if !sbcl_runtime.is_null() {
+            let offset = search_for_embedded_core(sbcl_runtime, &mut memsize_options);
+            if offset != -1 {
+                core = sbcl_runtime;
+                embedded_core_offset = offset;
+            }
+        }
+
+        if core.is_null() {
+            let exe_path = search_for_executable(*argv);
+            let same = !exe_path.is_null()
+                && !sbcl_runtime.is_null()
+                && strcmp(sbcl_runtime, exe_path) == 0;
+            if !exe_path.is_null() && !same {
+                let offset = search_for_embedded_core(exe_path, &mut memsize_options);
+                if offset != -1 {
+                    free(core as *mut c_void);
+                    sbcl_runtime = exe_path;
+                    core = exe_path;
+                    embedded_core_offset = offset;
+                } else {
+                    if sbcl_runtime.is_null() {
+                        sbcl_runtime = exe_path;
+                    } else {
+                        free(exe_path as *mut c_void);
+                    }
+                }
+            } else {
+                free(exe_path as *mut c_void);
+            }
+        }
+
+        // Where the runtime's own files live: the directory of argv[0], else
+        // of the executable, else the configured library path.
+        sbcl_runtime_home = dir_name(*argv);
+        if sbcl_runtime_home.is_null() {
+            sbcl_runtime_home = dir_name(sbcl_runtime);
+            if sbcl_runtime_home.is_null() {
+                sbcl_runtime_home = &libpath as *const c_char as *mut c_char;
+            }
+        }
+
+        let options = parse_argv(memsize_options, argc, argv, envp, core);
+
+        // Align down to a multiple of the page size, and of the stack
+        // alignment.
+        let space = &raw mut dynamic_space_size;
+        *space &= !(BACKEND_PAGE_BYTES - 1);
+        *space &= !(crate::genesis::GENCGC_PAGE_BYTES as usize - 1);
+        let stack = &raw mut thread_control_stack_size;
+        *stack &= !(CONTROL_STACK_ALIGNMENT_BYTES as u32 - 1);
+
+        os_init();
+        crate::print::dyndebug_init();
+        // FIXME: if 'have' is 0 and disabling ASLR is disabled we haven't
+        // exec'd nor unmapped the mappings already obtained, so it is
+        // unhelpful to try again here.
+        if !have_hardwired_spaces {
+            allocate_hardwired_spaces(1);
+        }
+        gc_init();
+
+        // If no core was specified, look for one.
+        core = options.core;
+        if core.is_null() {
+            core = search_for_core();
+            if core.is_null() {
+                // Try resolving symlinks.
+                if !sbcl_runtime.is_null() {
+                    if !core::ptr::eq(sbcl_runtime_home, &raw const libpath) {
+                        free(sbcl_runtime_home as *mut c_void);
+                    }
+                    let real = crate::wrap::sb_realpath(sbcl_runtime);
+                    if real.is_null() {
+                        lose(b"Can't find sbcl.core\n");
+                    }
+                    sbcl_runtime_home = dir_name(real);
+                    free(real as *mut c_void);
+                    if sbcl_runtime_home.is_null() {
+                        lose(b"Can't find sbcl.core\n");
+                    }
+                    core = search_for_core();
+                    if core.is_null() {
+                        lose(b"Can't find sbcl.core\n");
+                    }
+                } else {
+                    lose(b"Can't find sbcl.core\n");
+                }
+            }
+        }
+
+        if embedded_core_offset != 0 {
+            lisp_startup_options.noinform = 1;
+        }
+
+        if lisp_startup_options.noinform == 0 {
+            print_banner();
+            fflush(stdout() as *mut c_void);
+        }
+
+        if embedded_core_offset == 0 {
+            // A last attempt at recognizing an embedded core, so that a file
+            // with an embedded core is a valid --core argument.
+            let offset = search_for_embedded_core(core, core::ptr::null_mut());
+            if offset != -1 {
+                embedded_core_offset = offset;
+            }
+        }
+
+        crate::globals::globals_init();
+
+        // Doing this right after the core is located, and before any random
+        // malloc, improves the chance of mapping dynamic space at the
+        // preferred address when it is movable.
+        let initfun = load_core_file(core, embedded_core_offset, options.merge_core_pages);
+        if initfun.lispfun == 0 {
+            lose(b"couldn't find initial function\n");
+        }
+
+        tzset();
+
+        if !options.disable_lossage_handler_p {
+            enable_lossage_handler();
+        }
+
+        // The address of undefined_alien is unimportant, so leave it until
+        // last to allocate.
+        undefined_alien_address = os_alloc_gc_space(
+            0,
+            MOVABLE | IS_GUARD_PAGE,
+            core::ptr::null_mut(),
+            os_reported_page_size,
+        )
+        .cast();
+        if undefined_alien_address.is_null() {
+            lose(b"could not allocate guard page for undefined alien\n");
+        }
+        os_link_runtime(initfun.c_linkage_vector, initfun.c_linkage_count);
+
+        write_protect_immobile_space();
+
+        #[cfg(lisp_feature_sb_safepoint)]
+        safepoint_init();
+
+        arch_install_interrupt_handlers();
+        os_install_interrupt_handlers();
+        #[cfg(lisp_feature_sb_safepoint)]
+        ll_install_handler(SIGURG, thruption_handler as *mut c_void);
+        #[cfg(all(not(lisp_feature_sb_safepoint), lisp_feature_sb_thread))]
+        ll_install_handler(SIG_STOP_FOR_GC, sig_stop_for_gc_handler as *mut c_void);
+
+        // Pass the core filename and the processed argv into Lisp; they are
+        // processed further there.
+        core_string = core;
+        posix_argv = options.argv;
+
+        create_main_lisp_thread(initfun.lispfun);
+        0
     }
 }

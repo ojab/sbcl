@@ -100,16 +100,6 @@ unsafe extern "C" {
     static mut stderr: *mut c_void;
 }
 
-/// `lisp_startup_options`, which coreparse.c refers to: a struct with one
-/// char in it, and the size the C compiler reports is asserted below.
-#[unsafe(no_mangle)]
-pub static mut lisp_startup_options: [u8; 1] = [0];
-
-/// `sbcl_runtime`, which os-common.c refers to: the name the runtime was
-/// started under, and nothing in ldb sets it.
-#[unsafe(no_mangle)]
-pub static mut sbcl_runtime: *mut c_char = core::ptr::null_mut();
-
 /// glibc x86-64's `jmp_buf`: `struct __jmp_buf_tag[1]`, which is the mangle
 /// state, the signal mask and the mask-saved flag.
 #[repr(C, align(8))]

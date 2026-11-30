@@ -145,6 +145,9 @@ RUST_PORTED_SRC += funcall.c
 endif
 
 ifndef LISP_FEATURE_WIN32
+# runtime.c's startup driver calls into the C startup path it drives, and the
+# win32 variant has its own.
+RUST_PORTED_SRC += runtime.c
 # time.c's win32 variant is not ported.
 RUST_PORTED_SRC += time.c
 # run-program.c is unix-only; win32 uses mswin functions instead.
