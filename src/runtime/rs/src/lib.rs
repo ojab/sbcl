@@ -26,6 +26,9 @@ mod parse;
 #[cfg(not(lisp_feature_win32))]
 mod run_program;
 mod var_io;
+// wrap.c's unix half; the win32 half stays in C.
+#[cfg(not(lisp_feature_win32))]
+mod wrap;
 // time.c's win32 variant is not ported; see GNUmakefile, which keys
 // the C_SRC filtering off the same feature.
 #[cfg(not(lisp_feature_win32))]

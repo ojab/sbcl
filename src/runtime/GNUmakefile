@@ -129,6 +129,12 @@ endif
 ifeq ($(USE_RUST_RUNTIME),yes)
 C_SRC := $(filter-out $(RUST_PORTED_SRC),$(C_SRC))
 RUST_OBJS = $(RUST_OBJ)
+# wrap.c keeps its win32 half in C and compiles out the parts that
+# Rust provides; the flag is not set on win32, where Rust's wrap
+# module is compiled out instead.
+ifndef LISP_FEATURE_WIN32
+CPPFLAGS += -DSBCL_RUST_RUNTIME
+endif
 endif
 
 SRCS = $(C_SRC) ${ASSEM_SRC}

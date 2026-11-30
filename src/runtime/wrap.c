@@ -68,6 +68,10 @@ extern char **environ;
  */
 
 
+#ifndef SBCL_RUST_RUNTIME
+/* Implemented in Rust when the Rust runtime is enabled (see
+ * rs/src/wrap.rs); SBCL_RUST_RUNTIME is set by the Makefile only for
+ * non-win32 builds. */
 /*
  * readlink(2) stuff
  */
@@ -98,6 +102,8 @@ wrapped_readlink(char *path)
 }
 #endif
 
+#endif /* !SBCL_RUST_RUNTIME */
+#ifndef SBCL_RUST_RUNTIME
 /*
  * realpath(3), including a wrapper for Windows.
  */
@@ -133,6 +139,7 @@ char * sb_realpath (char *path)
 #endif
 }
 
+#endif /* !SBCL_RUST_RUNTIME */
 /* readdir, closedir, and dirent name accessor. The first three are not strictly
  * necessary, but should save us some #+netbsd in the build, and this also allows
  * building Windows versions using the non-ANSI variants of FindFirstFile &co
@@ -145,6 +152,7 @@ char * sb_realpath (char *path)
  *
  * Once that is done, the lisp side functions are best named OS-OPENDIR, etc.
  */
+#ifndef SBCL_RUST_RUNTIME
 extern DIR *
 sb_opendir(char * name)
 {
@@ -174,6 +182,8 @@ sb_dirent_name(struct dirent * ent)
     return ent->d_name;
 }
 
+#endif /* !SBCL_RUST_RUNTIME */
+#ifndef SBCL_RUST_RUNTIME
 /*
  * stat(2) stuff
  */
@@ -262,6 +272,8 @@ fstat_wrapper(int filedes, struct stat_wrapper *buf)
     return ret;
 }
 
+#endif /* !SBCL_RUST_RUNTIME */
+#ifndef SBCL_RUST_RUNTIME
 /* A wrapper for mkstemp(3), for two reasons: (1) mkstemp does not
    exist on Windows; (2) by passing down a mode_t, we don't need a
    binding to chmod in SB-UNIX, and need not concern ourselves with
@@ -318,7 +330,9 @@ int sb_mkstemp (char *template, mode_t mode) {
 #endif
 }
 
-
+#endif /* !SBCL_RUST_RUNTIME */
+
+#ifndef SBCL_RUST_RUNTIME
 /*
  * getpwuid() stuff
  */
@@ -383,6 +397,7 @@ uid_homedir(uid_t uid)
 }
 #endif /* !LISP_FEATURE_WIN32 */
 
+#endif /* !SBCL_RUST_RUNTIME */
 /*
  * functions to get miscellaneous C-level variables
  *
@@ -440,6 +455,7 @@ int sb_select(int top_fd, DWORD *read_set, DWORD *write_set, DWORD *except_set, 
 #endif
 
 
+#ifndef SBCL_RUST_RUNTIME
 /* We will need to define these things or their equivalents for Win32
    eventually, but for now let's get it working for everyone else. */
 #ifndef LISP_FEATURE_WIN32
@@ -517,6 +533,7 @@ int s_issock(mode_t mode)
 }
 #endif /* !LISP_FEATURE_WIN32 */
 
+#ifndef SBCL_RUST_RUNTIME
 #ifdef LISP_FEATURE_UNIX
 void sb_nanosleep(time_t sec, int nsec)
 {
@@ -542,6 +559,8 @@ void sb_nanosleep_float(float seconds) {
     sb_nanosleep_double(seconds);
 }
 
+#endif /* !SBCL_RUST_RUNTIME */
+#endif /* !SBCL_RUST_RUNTIME */
 /* 64-bit timeval */
 #if !defined(LISP_FEATURE_64_BIT) || defined (LISP_FEATURE_NETBSD)
 /* These thin wrappers are needed due to "linker rewriting"
@@ -615,4 +634,6 @@ double sb_hypotf (double x, double y) {
 }
 #endif
 
+#ifndef SBCL_RUST_RUNTIME
 int sb_fileno(FILE* f) { return fileno(f); } // might be a C macro
+#endif /* !SBCL_RUST_RUNTIME */
