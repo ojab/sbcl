@@ -123,6 +123,8 @@ RUST_PORTED_SRC = murmur_hash.c math.c hopscotch.c hopscotch-objhash.c \
 ifndef LISP_FEATURE_WIN32
 # time.c's win32 variant is not ported.
 RUST_PORTED_SRC += time.c
+# run-program.c is unix-only; win32 uses mswin functions instead.
+RUST_PORTED_SRC += run-program.c
 endif
 ifeq ($(USE_RUST_RUNTIME),yes)
 C_SRC := $(filter-out $(RUST_PORTED_SRC),$(C_SRC))

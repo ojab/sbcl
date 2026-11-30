@@ -21,6 +21,9 @@ mod hopscotch_objhash;
 mod math;
 mod murmur_hash;
 mod support;
+// run-program.c is unix-only (win32 has its own spawn in C).
+#[cfg(not(lisp_feature_win32))]
+mod run_program;
 mod var_io;
 // time.c's win32 variant is not ported; see GNUmakefile, which keys
 // the C_SRC filtering off the same feature.

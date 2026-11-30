@@ -76,10 +76,26 @@ fn main() {
         "LISP_FEATURE_LINUX",
         "LISP_FEATURE_BSD",
         "LISP_FEATURE_WIN32",
-        "LISP_FEATURE_LITTLE_ENDIAN",
+        "LISP_FEATURE_OS_PROVIDES_POSIX_SPAWN",
+        "LISP_FEATURE_OS_PROVIDES_CLOSE_RANGE_WRAPPER",
+        "LISP_FEATURE_OPENBSD",
+        "LISP_FEATURE_NETBSD",
+        "LISP_FEATURE_FREEBSD",
+        "LISP_FEATURE_DRAGONFLY",
+        "LISP_FEATURE_DARWIN",
+        "LISP_FEATURE_SUNOS",
+        "LISP_FEATURE_ANDROID",
+        "LISP_FEATURE_HAIKU",
+        "LISP_FEATURE_SVR4",
     ] {
         if has_feature(&text, feature) {
-            println!("cargo:rustc-cfg={}", feature.to_lowercase());
+            // LISP_FEATURE_OS_PROVIDES_POSIX_SPAWN -> lisp_feature_posix_spawn
+            let cfg = feature
+                .trim_start_matches("LISP_FEATURE_")
+                .to_lowercase()
+                .replace("os_provides_posix_spawn", "posix_spawn")
+                .replace("os_provides_close_range_wrapper", "close_range_wrapper");
+            println!("cargo:rustc-cfg=lisp_feature_{}", cfg);
         }
     }
 }
