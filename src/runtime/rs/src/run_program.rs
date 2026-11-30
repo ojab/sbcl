@@ -21,15 +21,7 @@ use crate::genesis::N_FIXNUM_TAG_BITS;
 const FD_CLOEXEC: c_int = 1;
 
 /// The thread's errno, the way the C code reads it directly.
-fn errno() -> c_int {
-    // SAFETY: __errno_location always returns a valid thread-local pointer.
-    unsafe { *libc::__errno_location() }
-}
-
-fn set_errno(value: c_int) {
-    // SAFETY: as above.
-    unsafe { *libc::__errno_location() = value };
-}
+use crate::support::{errno, set_errno};
 #[cfg(lisp_feature_openbsd)]
 const STDIN_FILENO: c_int = 0;
 const VERASE: usize = 2;

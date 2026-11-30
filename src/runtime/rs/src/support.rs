@@ -45,6 +45,29 @@ pub fn lose(msg: &'static [u8]) -> ! {
     }
 }
 
+/// lose() with the one size argument its message needs (a "%zu").
+/// Never returns.
+pub fn lose_size(msg: &'static [u8], value: usize) -> ! {
+    // SAFETY: as for lose(); the message's single format directive
+    // matches the one argument passed.
+    #[cfg(not(test))]
+    // SAFETY: per the enclosing function's contract.
+    unsafe {
+        unsafe extern "C" {
+            fn lose(fmt: *const core::ffi::c_char, ...) -> !;
+        }
+        lose(msg.as_ptr() as *const core::ffi::c_char, value)
+    }
+    #[cfg(test)]
+    {
+        panic!(
+            "{} (size {})",
+            core::str::from_utf8(msg).unwrap_or("lose"),
+            value
+        );
+    }
+}
+
 /// lose() with the one string argument its message needs (a "%s").
 /// Never returns.
 pub fn lose_str(msg: &'static [u8], arg: *const core::ffi::c_char) -> ! {
@@ -185,6 +208,36 @@ pub unsafe fn set_forwarding_pointer(ptr: *mut u8, new: Lispobj) {
         *ptr = 1;
         *ptr.add(N_WORD_BYTES).cast::<Lispobj>() = new;
     }
+}
+
+unsafe extern "C" {
+    // immobile-space.c: the two ranges immobile_space_p() tests.
+    #[cfg(lisp_feature_immobile_space)]
+    static immobile_space_lower_bound: usize;
+    #[cfg(lisp_feature_immobile_space)]
+    static immobile_space_max_offset: usize;
+    #[cfg(lisp_feature_immobile_space)]
+    static immobile_range_1_max_offset: usize;
+    #[cfg(lisp_feature_immobile_space)]
+    static immobile_range_2_min_offset: usize;
+}
+
+/// immobile_space_p(): is OBJ inside one of the two immobile ranges?
+#[cfg(lisp_feature_immobile_space)]
+pub fn immobile_space_p(obj: Lispobj) -> bool {
+    // SAFETY: plain globals.
+    unsafe {
+        let offset = obj.wrapping_sub(immobile_space_lower_bound);
+        if offset >= immobile_space_max_offset {
+            return false;
+        }
+        !(immobile_range_1_max_offset <= offset && offset < immobile_range_2_min_offset)
+    }
+}
+
+#[cfg(not(lisp_feature_immobile_space))]
+pub fn immobile_space_p(_obj: Lispobj) -> bool {
+    false
 }
 
 /// is_cons_half(): could WORD be either half of a cons?  The more
@@ -463,6 +516,18 @@ pub unsafe fn fixnum_at(p: *const usize) -> isize {
     unsafe { fixnum_value(*p) }
 }
 
+/// The C library's errno for this thread.
+pub fn errno() -> i32 {
+    // SAFETY: __errno_location always returns a valid thread-local pointer.
+    unsafe { *libc::__errno_location() }
+}
+
+/// Set this thread's errno.
+pub fn set_errno(value: i32) {
+    // SAFETY: as above.
+    unsafe { *libc::__errno_location() = value };
+}
+
 /// Write VALUE's decimal digits into the end of BUFFER and return them,
 /// the way printf("%d") would render it.
 pub fn format_int(value: i32, buffer: &mut [u8; 12]) -> &[u8] {
@@ -538,9 +603,6 @@ pub mod test_stubs {
     pub extern "C" fn os_deallocate(_addr: *mut u8, _len: usize) {
         // No-op by design: the allocator caches freed blocks.
     }
-
-    #[unsafe(no_mangle)]
-    pub static os_reported_page_size: i32 = 4096;
 
     /// Per-widetag size function that assumes a byte-sized payload,
     /// which fits the fake objects the unit tests build.

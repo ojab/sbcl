@@ -36,6 +36,11 @@ mod hopscotch_objhash;
 mod math;
 mod murmur_hash;
 mod support;
+// os-common.c's portable half; the rest (semaphores, dlopen, core
+// mapping, guard pages, the ELF core writer) stays in C, and so does the
+// Windows variant of what is here.
+#[cfg(not(lisp_feature_win32))]
+mod os_common;
 mod parse;
 mod regnames;
 // globals.c's non-threaded variant stays in C.

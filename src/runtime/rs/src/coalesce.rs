@@ -33,8 +33,8 @@ use crate::hopscotch::{
 use crate::offsets::OFFSET_SYMBOL__NAME;
 use crate::support::{
     Lispobj, N_WORD_BYTES, bitmap_logbitp, code_header_words, fixnump, header_widetag,
-    instance_layout, instanceoid_widetag_p, layout_bitmap, leaf_obj_widetag_p, lose,
-    native_pointer, next_object, nil, object_words, widetag_of,
+    immobile_space_p, instance_layout, instanceoid_widetag_p, layout_bitmap, leaf_obj_widetag_p,
+    lose, native_pointer, next_object, nil, object_words, widetag_of,
 };
 
 unsafe extern "C" {
@@ -60,14 +60,6 @@ unsafe extern "C" {
     // gc.h: the page table's extent, for find_page_index().
     static page_table_pages: i32;
     // immobile-space.c: the two ranges that immobile_space_p() tests.
-    #[cfg(lisp_feature_immobile_space)]
-    static immobile_space_lower_bound: usize;
-    #[cfg(lisp_feature_immobile_space)]
-    static immobile_space_max_offset: usize;
-    #[cfg(lisp_feature_immobile_space)]
-    static immobile_range_1_max_offset: usize;
-    #[cfg(lisp_feature_immobile_space)]
-    static immobile_range_2_min_offset: usize;
     // save.c: how aggressively to coalesce (set from Lisp).
     static gc_coalesce_string_literals: c_char;
     // lispobj.h / gc-common.c: the lowtag of each widetag, with the sign
@@ -110,24 +102,6 @@ fn find_page_index(addr: *const u8) -> i32 {
         }
     }
     -1
-}
-
-/// immobile_space_p(): is OBJ inside one of the two immobile ranges?
-#[cfg(lisp_feature_immobile_space)]
-fn immobile_space_p(obj: Lispobj) -> bool {
-    // SAFETY: plain globals.
-    unsafe {
-        let offset = obj.wrapping_sub(immobile_space_lower_bound);
-        if offset >= immobile_space_max_offset {
-            return false;
-        }
-        !(immobile_range_1_max_offset <= offset && offset < immobile_range_2_min_offset)
-    }
-}
-
-#[cfg(not(lisp_feature_immobile_space))]
-fn immobile_space_p(_obj: Lispobj) -> bool {
-    false
 }
 
 /// gcable_pointer_p(): a pointer the GC would move, i.e. in dynamic

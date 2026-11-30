@@ -36,6 +36,14 @@
 #include "gc.h" // for find_page_index
 #endif
 
+/* The portable half of this file is provided by the Rust runtime
+ * (rs/src/os_common.rs) on non-Windows builds: the sizes and flags below,
+ * sb_query_os_page_size, the managed-address predicates, the allocation
+ * helpers, copied_string, and the errno accessors.  Everything else -
+ * semaphores, dlopen, core mapping, the signal-context accessors, guard
+ * pages, the ELF core writer - stays here. */
+#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
+
 /*
  * historically, this used sysconf to select the runtime page size
  * per recent changes on other arches and discussion on sbcl-devel,
@@ -82,6 +90,8 @@ char enable_tls_indirection_preinit = 1;
 #else
 char enable_tls_indirection_preinit = 0;
 #endif
+
+#endif /* !SBCL_RUST_RUNTIME || WIN32 */
 
 /* Except for os_zero, these routines are only called by Lisp code.
  * These routines may also be replaced by os-dependent versions
@@ -149,6 +159,7 @@ os_deallocate(os_vm_address_t addr, os_vm_size_t len)
 }
 #endif
 
+#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 int
 os_get_errno(void)
 {
@@ -160,6 +171,7 @@ os_set_errno(int new_errno)
 {
     errno = new_errno;
 }
+#endif
 
 #if defined LISP_FEATURE_SB_THREAD && defined LISP_FEATURE_UNIX && !defined USE_DARWIN_GCD_SEMAPHORES && !defined CANNOT_USE_POSIX_SEM_T
 void
@@ -256,6 +268,7 @@ void os_unlink_runtime()
 {
 }
 
+#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 bool gc_managed_heap_space_p(lispobj addr)
 {
     if ((READ_ONLY_SPACE_START <= addr && addr < READ_ONLY_SPACE_END)
@@ -283,6 +296,7 @@ bool gc_managed_heap_space_p(lispobj addr)
         return 1;
     return 0;
 }
+#endif /* !SBCL_RUST_RUNTIME || WIN32 */
 
 #ifndef LISP_FEATURE_WIN32
 
@@ -393,6 +407,7 @@ void* load_core_bytes_jit(int fd, os_vm_offset_t offset, os_vm_address_t addr, o
 
 #endif
 
+#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 bool is_in_stack_space(lispobj ptr)
 {
     struct thread *th;
@@ -421,6 +436,8 @@ bool gc_managed_addr_p(lispobj addr)
     }
     return 0;
 }
+
+#endif /* !SBCL_RUST_RUNTIME || WIN32 */
 
 uword_t os_context_pc(os_context_t* context) {
     return OS_CONTEXT_PC(context);
@@ -455,6 +472,7 @@ struct thread *sb_current_thread(void)
  * reach for the same reason it cannot reach stdout. */
 FILE *sb_stderr(void) { return stderr; }
 
+#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 void *checked_malloc(size_t size)
 {
     void* result = malloc(size);
@@ -470,6 +488,8 @@ char *copied_string(char *string)
 {
     return strcpy(checked_malloc(1+strlen(string)), string);
 }
+
+#endif /* !SBCL_RUST_RUNTIME || WIN32 */
 
 lispobj* duplicate_codeblob_offheap(lispobj code)
 {

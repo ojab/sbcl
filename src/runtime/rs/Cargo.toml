@@ -45,6 +45,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     "cfg(lisp_feature_soft_card_marks)",
     "cfg(lisp_feature_cheneygc)",
     "cfg(lisp_feature_gcc_tls)",
+    "cfg(lisp_feature_permgen)",
     "cfg(lisp_feature_relocatable_static_space)",
     "cfg(lisp_feature_c_stack_is_control_stack)",
     "cfg(lisp_feature_arm64)",

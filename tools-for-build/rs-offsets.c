@@ -44,6 +44,7 @@
 #include "os.h"
 #include "thread.h"
 #include "core.h"
+#include "os.h"
 #include "runtime.h"
 
 
@@ -62,6 +63,23 @@ int main(void)
     OFFSET(binding, value);
     OFFSET(binding, symbol);
     SIZEOF(binding);
+
+    /* os-common.c: the sizes and flags it initializes its variables from
+     * (C macros, overridable by CFLAGS), and the thread fields its stack
+     * predicates read. */
+    printf("#define RUST_DEFAULT_CONTROL_STACK_SIZE %d\n", DEFAULT_CONTROL_STACK_SIZE);
+    printf("#define RUST_BINDING_STACK_SIZE %d\n", BINDING_STACK_SIZE);
+    printf("#define RUST_ALIEN_STACK_SIZE %d\n", ALIEN_STACK_SIZE);
+    printf("#define RUST_INSTALL_SIG_MEMORY_FAULT_HANDLER %d\n",
+           INSTALL_SIG_MEMORY_FAULT_HANDLER);
+#ifdef ADDRESS_SANITIZER
+    printf("#define RUST_ADDRESS_SANITIZER 1\n");
+#else
+    printf("#define RUST_ADDRESS_SANITIZER 0\n");
+#endif
+    OFFSET(thread, control_stack_start);
+    OFFSET(thread, control_stack_end);
+    OFFSET(thread, next);
 
     /* funcall.c, on builds whose control stack is not the C stack: the
      * arguments are pushed where this thread's control_stack_pointer
