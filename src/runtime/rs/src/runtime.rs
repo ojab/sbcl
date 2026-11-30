@@ -23,7 +23,7 @@ use crate::offsets::{
     OFFSET_MEMSIZE_OPTIONS__THREAD_CONTROL_STACK_SIZE, OFFSET_MEMSIZE_OPTIONS__THREAD_TLS_BYTES,
     SIZEOF_CMDLINE_OPTIONS, SIZEOF_LISP_STARTUP_OPTIONS, SIZEOF_MEMSIZE_OPTIONS,
 };
-use crate::support::{N_WORD_BYTES, lose, lose_str, lose_str2};
+use crate::support::{N_WORD_BYTES, format_int, lose, lose_str, lose_str2};
 
 /// Must match `struct cmdline_options` in runtime.h.
 #[repr(C)]
@@ -125,21 +125,14 @@ fn stdout() -> *mut libc::FILE {
 
 /// N's decimal digits, padded to a width of two with spaces, as printf's
 /// "%2d" renders a non-negative number.
-fn format_field2(n: c_int) -> ([u8; 10], usize) {
-    let mut buffer = [0u8; 10];
-    let mut start = buffer.len();
-    let mut value = n as u32;
-    loop {
-        start -= 1;
-        buffer[start] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    if buffer.len() - start < 2 {
-        start -= 1;
-        buffer[start] = b' ';
+fn format_field2(n: c_int) -> ([u8; 12], usize) {
+    let mut buffer = [0u8; 12];
+    let length = format_int(n, &mut buffer).len();
+    let start = buffer.len() - length;
+    // "%2d" wants a minimum width of two.
+    if length < 2 {
+        buffer[start - 1] = b' ';
+        return (buffer, start - 1);
     }
     (buffer, start)
 }

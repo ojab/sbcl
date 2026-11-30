@@ -278,6 +278,42 @@ pub unsafe fn fixnum_at(p: *const usize) -> isize {
     unsafe { fixnum_value(*p) }
 }
 
+/// Write VALUE's decimal digits into the end of BUFFER and return them,
+/// the way printf("%d") would render it.
+pub fn format_int(value: i32, buffer: &mut [u8; 12]) -> &[u8] {
+    let mut start = buffer.len();
+    let negative = value < 0;
+    let mut magnitude = value.unsigned_abs();
+    loop {
+        start -= 1;
+        buffer[start] = b'0' + (magnitude % 10) as u8;
+        magnitude /= 10;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    if negative {
+        start -= 1;
+        buffer[start] = b'-';
+    }
+    &buffer[start..]
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::format_int;
+
+    #[test]
+    fn format_int_renders_decimal() {
+        let mut buffer = [0u8; 12];
+        assert_eq!(format_int(0, &mut buffer), b"0");
+        assert_eq!(format_int(7, &mut buffer), b"7");
+        assert_eq!(format_int(42, &mut buffer), b"42");
+        assert_eq!(format_int(-7, &mut buffer), b"-7");
+        assert_eq!(format_int(i32::MIN, &mut buffer), b"-2147483648");
+    }
+}
+
 /// Stand-ins for the C runtime symbols, so that `cargo test` can link
 /// the modules standalone.  Only the symbols actually referenced by
 /// the unit tests are provided.

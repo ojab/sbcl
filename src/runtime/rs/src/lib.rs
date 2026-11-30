@@ -45,6 +45,7 @@ mod runtime;
 mod run_program;
 mod search;
 mod var_io;
+mod vars;
 // var-io.c's ZSTD half; only compiled with sb-core-compression.
 #[cfg(lisp_feature_sb_core_compression)]
 mod var_io_compress;

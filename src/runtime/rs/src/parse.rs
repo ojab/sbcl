@@ -11,11 +11,9 @@ use core::ffi::{c_char, c_int, c_void};
 use libc::{FILE, fputs};
 use crate::genesis::OTHER_POINTER_LOWTAG;
 use crate::search::search_for_symbol;
+use crate::vars::{lookup_by_name, var_value};
 
 unsafe extern "C" {
-    // vars.c
-    fn lookup_by_name(name: *mut c_char) -> *mut core::ffi::c_void; // struct var*
-    fn var_value(var: *mut core::ffi::c_void) -> usize; // lispobj
     // gc-common.c
     fn gc_managed_addr_p(addr: usize) -> bool;
     // thread.c: the exported form of the static-inline get_sb_vm_thread

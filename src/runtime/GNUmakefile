@@ -124,7 +124,7 @@ RUST_OBJ = rs/target/$(RUST_PROFILE_DIR)/sbcl_rust_runtime.o
 RUST_OFFSETS_H = ../../output/rust-offsets.h
 RUST_OFFSETS_TOOL = ../../tools-for-build/rs-offsets
 RUST_PORTED_SRC = murmur_hash.c math.c hopscotch.c hopscotch-objhash.c \
-	var-io-codec.c parse-tokens.c search.c coalesce.c
+	var-io-codec.c parse-tokens.c search.c coalesce.c vars.c
 ifdef LISP_FEATURE_SB_THREAD
 # Only the threaded variant of dynbind.c is ported; the single-threaded
 # build keeps the C file.
@@ -136,6 +136,7 @@ ifneq ($(or $(LISP_FEATURE_SB_THREAD),$(LISP_FEATURE_X86_64)),)
 # static symbol linkage machinery.
 RUST_PORTED_SRC += funcall.c
 endif
+
 ifndef LISP_FEATURE_WIN32
 # time.c's win32 variant is not ported.
 RUST_PORTED_SRC += time.c
