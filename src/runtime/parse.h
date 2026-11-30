@@ -11,8 +11,12 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+/* Implemented in Rust (rs/src/parse.rs). */
 extern bool more_p(char **ptr);
 extern char *parse_token(char **ptr);
 extern int parse_lispobj(char **ptr, lispobj *output, FILE*);
 extern int parse_addr(char **ptr, bool safely, char **output, FILE*);
 extern int parse_number(char **ptr, int *output, FILE*);
+/* Shared with the C part: used by parse_lispobj as well as parse_addr. */
+extern bool lookup_variable(char *name, lispobj *result);
+extern bool string_to_long(char *token, uword_t *value);

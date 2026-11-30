@@ -21,6 +21,7 @@ mod hopscotch_objhash;
 mod math;
 mod murmur_hash;
 mod support;
+mod parse;
 // run-program.c is unix-only (win32 has its own spawn in C).
 #[cfg(not(lisp_feature_win32))]
 mod run_program;
