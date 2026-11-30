@@ -480,6 +480,10 @@ struct thread *sb_current_thread(void)
  * reach for the same reason it cannot reach stdout. */
 FILE *sb_stderr(void) { return stderr; }
 
+/* print_to_iochan's "More?" prompt reads from stdin; the Rust printer needs
+ * the same stream, and cannot name it either. */
+FILE *sb_stdin(void) { return stdin; }
+
 #if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 void *checked_malloc(size_t size)
 {

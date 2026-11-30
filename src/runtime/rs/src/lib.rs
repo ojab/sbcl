@@ -42,6 +42,10 @@ mod support;
 #[cfg(not(lisp_feature_win32))]
 mod os_common;
 mod parse;
+// print.c's non-recursive half: dyndebug_init, the string and classoid
+// name accessors, and the printer's bookkeeping.  print_obj and the
+// per-widetag printers stay in C.
+mod print;
 mod regnames;
 // globals.c's non-threaded variant stays in C.
 #[cfg(lisp_feature_sb_thread)]

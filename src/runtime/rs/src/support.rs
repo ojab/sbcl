@@ -154,6 +154,27 @@ pub fn nil() -> Lispobj {
     unsafe { STATIC_SPACE_START + crate::offsets::NIL_OFFSET }
 }
 
+/// T: the other static-space symbol the printer compares against.
+pub fn lisp_t() -> Lispobj {
+    // SAFETY: a plain global, set at startup.
+    unsafe { STATIC_SPACE_START + crate::offsets::LISP_T_OFFSET }
+}
+
+/// A static-space address, for the comparisons the headers make by offset.
+pub fn static_space_address(offset: usize) -> usize {
+    // SAFETY: a plain global, set at startup.
+    unsafe { STATIC_SPACE_START + offset }
+}
+
+/// specialized_vector_widetag_p(): the widetags that are vectors of one
+/// element type, from the mask genesis gives them.
+pub fn specialized_vector_widetag_p(widetag: u8) -> bool {
+    widetag >= 0x85
+        && (crate::offsets::SPECIALIZED_VECTOR_WIDETAG_MASK >> ((widetag as u32 - 0x80) >> 2))
+            & 1
+            != 0
+}
+
 /// is_lisp_pointer() on a 64-bit build.
 #[inline]
 pub fn is_lisp_pointer(obj: Lispobj) -> bool {

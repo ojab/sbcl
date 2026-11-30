@@ -26,8 +26,6 @@
 #include <inttypes.h>
 #include <setjmp.h>
 
-struct dyndebug_config dyndebug_config;
-
 void
 dyndebug_init()
 {
@@ -114,6 +112,10 @@ dyndebug_init()
 #include "genesis/static-symbols.h"
 #include "genesis/tagnames.h"
 
+
+/* The jmp_buf the "More?" abort unwinds to. */
+static jmp_buf ldb_print_nlx;
+
 static int max_lines = 20, cur_lines = 0;
 static int max_depth = 5, brief_depth = 2, cur_depth = 0;
 static int max_length = 5;
@@ -137,7 +139,6 @@ static void indent(int n, FILE* f)
         fputs(spaces + 64 - n, f);
 }
 
-static jmp_buf ldb_print_nlx;
 static bool continue_p(bool newline, iochannel_t io)
 {
     char buffer[256];
@@ -788,6 +789,7 @@ static void print_obj(char *prefix, lispobj obj, iochannel_t io)
     dont_descend = 0;
 }
 
+
 void reset_printer()
 {
     cur_clock++;
@@ -860,6 +862,8 @@ struct vector * instance_classoid_name(lispobj * instance)
   lispobj layout = instance_layout(instance);
   return instancep(layout) ? layout_classoid_name(native_pointer(layout)) : NULL;
 }
+
+
 void safely_show_lstring(struct vector * string, int quotes, FILE *s)
 {
   extern void show_lstring(struct vector*, int, FILE*);

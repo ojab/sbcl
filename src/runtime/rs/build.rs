@@ -129,6 +129,13 @@ fn render_pairs(pairs: &[(u32, u32)]) -> String {
 fn offsets_module(text: &str) -> String {
     let mut out = String::new();
     for line in text.lines() {
+        // rs-offsets.c also renders the genesis string tables, which are not
+        // #defines: those lines are already Rust and pass through.
+        if line.starts_with("pub const ") {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
         let mut it = line.split_whitespace();
         if it.next() != Some("#define") {
             continue;
@@ -200,6 +207,7 @@ fn main() {
         "LIST_POINTER_LOWTAG",
         "SIMPLE_ARRAY_SIGNED_BYTE_8_WIDETAG",
         "SIMPLE_ARRAY_UNSIGNED_BYTE_8_WIDETAG",
+        "SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG",
         "UNBOUND_MARKER_WIDETAG",
         "MAX_INTERRUPTS",
         "STATIC_SPACE_OBJECTS_OFFSET",
@@ -227,6 +235,14 @@ fn main() {
         "SIMPLE_ARRAY_NIL_WIDETAG",
         "flag_VectorAddrHashing",
         "FDEFN_WIDETAG",
+        "FUN_POINTER_LOWTAG",
+        "SIMPLE_BIT_VECTOR_WIDETAG",
+        "SIMPLE_FUN_WIDETAG",
+        "CLOSURE_WIDETAG",
+        "VALUE_CELL_WIDETAG",
+        "WEAK_POINTER_WIDETAG",
+        "DSD_INDEX_SHIFT",
+        "DSD_RAW_TYPE_MASK",
     ] {
         let val = find_define(&text, name)
             .unwrap_or_else(|| panic!("{} not found in {}", name, HEADER));
@@ -341,6 +357,8 @@ fn main() {
         "LISP_FEATURE_RELOCATABLE_STATIC_SPACE",
         "LISP_FEATURE_C_STACK_IS_CONTROL_STACK",
         "LISP_FEATURE_STACK_GROWS_DOWNWARD_NOT_UPWARD",
+        "LISP_FEATURE_COMPACT_SYMBOL",
+        "LISP_FEATURE_LINKAGE_SPACE",
         "LISP_FEATURE_ANSI_COMPLIANT_LOAD_TRUENAME",
         "LISP_FEATURE_ARM64",
         "LISP_FEATURE_ARM",

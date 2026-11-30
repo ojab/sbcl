@@ -18,6 +18,18 @@
 #include <unistd.h>
 
 #include "genesis/sbcl.h"
+
+/* print.c declared this; it is a runtime global rather than the printer's,
+ * and the Rust printer reads it through the same name. */
+struct dyndebug_config dyndebug_config;
+
+#ifdef SBCL_RUST_RUNTIME
+/* The name tables are genesis's and more than the printer uses them: gencgc
+ * names the widetag it finds in an ambiguous root.  Including the header in
+ * exactly one place is what defines them, and that place used to be print.c;
+ * it is here when print.c is not compiled. */
+#include "genesis/tagnames.h"
+#endif
 #include "runtime.h"
 #include "globals.h"
 #include "thread.h"

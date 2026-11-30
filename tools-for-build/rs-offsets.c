@@ -36,12 +36,17 @@
 #include "genesis/brothertree.h"
 #include "code.h"
 #include "genesis/closure.h"
+#include "genesis/cons.h"
+#include "genesis/defstruct-description.h"
+#include "genesis/vector.h"
 #include "genesis/gc-tables.h"
 #include "genesis/instance.h"
 #include "genesis/package.h"
 #include "genesis/split-ordered-list.h"
 #include "genesis/thread.h"
 #include "genesis/symbol.h"
+#include "genesis/static-symbols.h"
+#include "genesis/tagnames.h"
 #include "lispregs.h"
 #include "os.h"
 #include "thread.h"
@@ -55,6 +60,42 @@
            (unsigned long)offsetof(struct type, field))
 #define SIZEOF(type)                                                    \
     printf("#define RUST_SIZEOF_%s %lu\n", #type, (unsigned long)sizeof(struct type))
+
+/* Emit a C string array (which the genesis headers terminate with NULL) as
+ * a Rust array of CStr literals, stopping at the terminator: the printer
+ * passes the count explicitly, as the C call sites do. */
+static size_t string_array_length(const char *const *array, size_t count)
+{
+    size_t n = 0;
+    while (n < count && array[n])
+        n++;
+    return n;
+}
+static void emit_string_array(const char *rust_name, char **array, size_t count)
+{
+    printf("pub const %s: [&core::ffi::CStr; %lu] = [", rust_name,
+           (unsigned long)count);
+    for (size_t i = 0; i < count; i++)
+        printf("%sc\"%s\"", i ? ", " : "", array[i]);
+    printf("];\n");
+}
+static void emit_const_string_array(const char *rust_name,
+                                    const char *const *array, size_t count)
+{
+    printf("pub const %s: [&core::ffi::CStr; %lu] = [", rust_name,
+           (unsigned long)count);
+    for (size_t i = 0; i < count; i++)
+        printf("%sc\"%s\"", i ? ", " : "", array[i]);
+    printf("];\n");
+}
+#define EMIT_STRING_ARRAY(rust_name, name)                              \
+    emit_string_array(#rust_name, name,                                    \
+                      string_array_length((const char *const *)name,       \
+                                          sizeof(name) / sizeof(name[0])))
+#define EMIT_CONST_STRING_ARRAY(rust_name, name)                        \
+    emit_const_string_array(#rust_name, name,                              \
+                            string_array_length(name,                      \
+                                                sizeof(name) / sizeof(name[0])))
 
 int main(void)
 {
@@ -83,6 +124,86 @@ int main(void)
     OFFSET(thread, control_stack_end);
     OFFSET(thread, alien_stack_start); /* binding_stack_start is above */
     OFFSET(thread, next);
+
+    /* print.c: the dyndebug flags (read by odxprint in C, set from the Rust
+     * dyndebug_init), and the fields the printer's accessors read. */
+    OFFSET(dyndebug_config, dyndebug_gencgc_verbose);
+    OFFSET(dyndebug_config, dyndebug_safepoints);
+    OFFSET(dyndebug_config, dyndebug_seh);
+    OFFSET(dyndebug_config, dyndebug_misc);
+    OFFSET(dyndebug_config, dyndebug_pagefaults);
+    OFFSET(dyndebug_config, dyndebug_io);
+    OFFSET(dyndebug_config, dyndebug_runtime_link);
+    OFFSET(dyndebug_config, dyndebug_backtrace_when_lost);
+    OFFSET(dyndebug_config, dyndebug_sleep_when_lost);
+    SIZEOF(dyndebug_config);
+    OFFSET(cons, car);
+    OFFSET(cons, cdr);
+    /* print.c: the printer's LISP_T comparison, and the instance slots. */
+    OFFSET(instance, slots);
+    OFFSET(fdefn, name);
+    OFFSET(classoid, name);
+    OFFSET(layout, classoid);
+    OFFSET(layout, _info);
+    OFFSET(defstruct_description, slots);
+    OFFSET(defstruct_slot_description, bits);
+    OFFSET(simple_fun, header);
+    /* print.c: the symbol and fdefn fields the printer reads for names,
+     * packages, linkage and TLS, and the constant LISP_T. */
+    OFFSET(symbol, fdefn);
+    OFFSET(fdefn, bits);
+    /* LISP_T is static_space_start + 0xFFF1F, and static space moves, so
+     * only the offset is a constant. */
+    printf("#define RUST_LISP_T_OFFSET %lu\n", (uword_t)0xFFF1F);
+    printf("#define RUST_N_LINKAGE_INDEX_BITS %d\n", N_LINKAGE_INDEX_BITS);
+#if defined LISP_FEATURE_SB_THREAD
+# ifdef LISP_FEATURE_64_BIT
+#  ifdef LISP_FEATURE_LITTLE_ENDIAN
+    /* tls_index_of(): ((unsigned int*)symbol)[1], i.e. the top half of the
+     * header word. */
+    printf("#define RUST_SYMBOL_TLS_INDEX_OFFSET 4\n");
+    printf("#define RUST_SYMBOL_TLS_INDEX_SHIFT 0\n");
+    printf("#define RUST_SYMBOL_TLS_INDEX_WIDTH 32\n");
+#  else
+    printf("#define RUST_SYMBOL_TLS_INDEX_OFFSET 0\n");
+    printf("#define RUST_SYMBOL_TLS_INDEX_SHIFT 32\n");
+    printf("#define RUST_SYMBOL_TLS_INDEX_WIDTH 32\n");
+#  endif
+# else
+    printf("#define RUST_SYMBOL_TLS_INDEX_OFFSET %d\n", (int)offsetof(struct symbol, tls_index));
+    printf("#define RUST_SYMBOL_TLS_INDEX_SHIFT 0\n");
+    printf("#define RUST_SYMBOL_TLS_INDEX_WIDTH 32\n");
+# endif
+#endif
+    /* symbol_package_id(): an unaligned 16-bit load where the header keeps
+     * the package id on this build. */
+#ifdef LISP_FEATURE_64_BIT
+# ifdef LISP_FEATURE_BIG_ENDIAN
+    printf("#define RUST_SYMBOL_PACKAGE_ID_OFFSET 4\n");
+# elif defined LISP_FEATURE_X86_64
+    printf("#define RUST_SYMBOL_PACKAGE_ID_OFFSET 1\n");
+# else
+    printf("#define RUST_SYMBOL_PACKAGE_ID_OFFSET 2\n");
+# endif
+#endif
+
+
+    /* print.c: the names it prints for lowtags, widetags and slots, which
+     * genesis writes as C arrays in genesis/tagnames.h. */
+    EMIT_CONST_STRING_ARRAY(LOWTAG_NAMES, lowtag_names);
+    EMIT_CONST_STRING_ARRAY(WIDETAG_NAMES, widetag_names);
+    EMIT_STRING_ARRAY(SYMBOL_SLOTS, symbol_slots);
+    EMIT_STRING_ARRAY(RATIO_SLOTS, ratio_slots);
+    EMIT_STRING_ARRAY(COMPLEX_SLOTS, complex_slots);
+    EMIT_STRING_ARRAY(CODE_SLOTS, code_slots);
+    EMIT_STRING_ARRAY(SIMPLE_FUN_SLOTS, simple_fun_slots);
+    EMIT_STRING_ARRAY(CLOSURE_SLOTS, closure_slots);
+    EMIT_STRING_ARRAY(FUNCALLABLE_INSTANCE_SLOTS, funcallable_instance_slots);
+    EMIT_STRING_ARRAY(WEAK_POINTER_SLOTS, weak_pointer_slots);
+    EMIT_STRING_ARRAY(FDEFN_SLOTS, fdefn_slots);
+    EMIT_STRING_ARRAY(VALUE_CELL_SLOTS, value_cell_slots);
+    OFFSET(vector, length_);
+    OFFSET(vector, data);
 
     /* runtime.c's core search: the size of the buffer it builds paths in. */
     printf("#define RUST_PATH_MAX %d\n", PATH_MAX);

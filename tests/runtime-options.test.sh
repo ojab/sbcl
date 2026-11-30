@@ -68,6 +68,34 @@ expect_runtime_error "missing filename for --core argument" --core
 expect_runtime_error 'bad runtime option "--foo"' \
     --noinform --foo --end-runtime-options
 
+# The dyndebug flags (print.c's dyndebug_init, or the Rust port in
+# rs/src/print.c): SBCL_DYNDEBUG is a list of flag names, and anything else
+# in it is an error that lists what is accepted.
+SBCL_DYNDEBUG="bogus safepoints" run_sbcl_with_args --noinform --non-interactive \
+    --eval '(exit)' >$tmpout 2>$tmperr
+check_status_maybe_lose "dyndebug: bad flag is not fatal" $? 0 "(ok)"
+grep -q "No such dyndebug flag: .bogus." $tmperr
+check_status_maybe_lose "dyndebug: bad flag is reported" $? 0 "(ok)"
+grep -q "Valid flags are:" $tmperr
+check_status_maybe_lose "dyndebug: the valid flags are listed" $? 0 "(ok)"
+grep -q "all  ;enables all of the following:" $tmperr
+check_status_maybe_lose "dyndebug: 'all' is explained" $? 0 "(ok)"
+grep -q "Additional options:" $tmperr
+check_status_maybe_lose "dyndebug: the output flags come first" $? 0 "(ok)"
+grep -q "^  sleep_when_lost" $tmperr
+check_status_maybe_lose "dyndebug: every flag is listed" $? 0 "(ok)"
+
+# "all" and a per-flag variable are both accepted silently.
+SBCL_DYNDEBUG=all run_sbcl_with_args --noinform --non-interactive \
+    --eval '(exit)' >$tmpout 2>$tmperr
+check_status_maybe_lose "dyndebug: all is accepted" $? 0 "(ok)"
+grep -q "No such dyndebug flag" $tmperr
+check_status_maybe_lose "dyndebug: all says nothing" $? 1 "(ok)"
+SBCL_DYNDEBUG__SAFEPOINTS=1 run_sbcl_with_args --noinform --non-interactive \
+    --eval '(exit)' >$tmpout 2>$tmperr
+grep -q "No such dyndebug flag" $tmperr
+check_status_maybe_lose "dyndebug: a per-flag variable says nothing" $? 1 "(ok)"
+
 rm -f $tmpout $tmperr
 
 exit $EXIT_TEST_WIN
