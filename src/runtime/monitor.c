@@ -774,14 +774,18 @@ static int call_cmd(char **ptr, iochannel_t io)
         switch (widetag_of(obj)) {
           case SYMBOL_WIDETAG:
               function = symbol_function((struct symbol*)obj);
-              if (function == NIL) {
+              /* An undefined function is NIL, but with linkage space a symbol
+               * whose linkage cell was never filled in has 0 there, which is
+               * not a function either: calling through it used to crash in
+               * call_into_lisp. */
+              if (function == NIL || function == 0) {
                   fprintf(io->out, "Symbol 0x%08lx is undefined.\n", (long unsigned)thing);
                   return 0;
               }
               break;
           case FDEFN_WIDETAG:
               function = FDEFN(thing)->fun;
-              if (function == NIL) {
+              if (function == NIL || function == 0) {
                   fprintf(io->out, "Fdefn 0x%08lx is undefined.\n", (long unsigned)thing);
                   return 0;
               }
@@ -922,14 +926,24 @@ static int print_context_cmd(char **ptr, iochannel_t io)
 
 static int set_context_cmd(char **ptr, iochannel_t io)
 {
-    __attribute__((unused)) struct thread *thread = get_sb_vm_thread();
+    struct thread *thread = get_sb_vm_thread();
 
     int index;
+    int free_ici = fixnum_value(read_TLS(FREE_INTERRUPT_CONTEXT_INDEX, thread));
 
     if (!parse_number(ptr, &index, io->out))
         return 0;
 
-    write_TLS(FREE_INTERRUPT_CONTEXT_INDEX,make_fixnum(index + 1),thread);
+    /* An index outside the contexts this thread has would leave the monitor
+     * pointing at a context that does not exist, and the next command to read
+     * one (`context`, `backtrace`, `regs`) would run off the end of the array
+     * and crash.  Say what there is instead, as `context` does. */
+    if (index < 0 || index >= free_ici) {
+        fprintf(io->out, "There are %d interrupt contexts.\n", free_ici);
+        return 0;
+    }
+
+    write_TLS(FREE_INTERRUPT_CONTEXT_INDEX, make_fixnum(index + 1), thread);
 
     return 0;
 }
@@ -1324,17 +1338,6 @@ static size_t checked_read(char *section, int fd, void* buf, size_t n)
     return n + sizeof label;
 }
 
-char *pagetypedesc(int type)
-{
-    static char what[4];
-    switch (type) {
-    case PAGE_TYPE_CODE: return "code";
-    case PAGE_TYPE_BOXED: return "boxed";
-    case PAGE_TYPE_UNBOXED: return "raw";
-    case PAGE_TYPE_MIXED: return "mixed";
-    default: snprintf(what, 4, "%d", type); return what;
-    }
-}
 
 extern void gc_allocate_ptes();
 extern void recompute_gen_bytes_allocated();
@@ -1576,9 +1579,22 @@ int load_gc_crashdump(char* pathname)
                 if (found) {
                     __attribute__((unused)) page_index_t ind = find_page_index(found);
 #if 0
+                    /* A page's type as a word, for this dump.  It lives here
+                     * because nothing else uses it. */
+                    static char *page_type_name(int type)
+                    {
+                        static char what[4];
+                        switch (type) {
+                        case PAGE_TYPE_CODE: return "code";
+                        case PAGE_TYPE_BOXED: return "boxed";
+                        case PAGE_TYPE_UNBOXED: return "raw";
+                        case PAGE_TYPE_MIXED: return "mixed";
+                        default: snprintf(what, 4, "%d", type); return what;
+                        }
+                    }
                     fprintf(stderr, "   sp[%5d] = %"OBJ_FMTX" -> %p (g%d,%s)\n",
                             wordindex, word, found,
-                            page_table[ind].gen, pagetypedesc(page_table[ind].type));
+                            page_table[ind].gen, page_type_name(page_table[ind].type));
 #endif
                     ++n_definitely_valid;
                 } else {
