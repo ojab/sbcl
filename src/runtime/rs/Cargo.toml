@@ -23,6 +23,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     "cfg(lisp_feature_linux)",
     "cfg(lisp_feature_bsd)",
     "cfg(lisp_feature_win32)",
+    "cfg(lisp_feature_sb_thread)",
     "cfg(lisp_feature_posix_spawn)",
     "cfg(lisp_feature_close_range_wrapper)",
     "cfg(lisp_feature_openbsd)",

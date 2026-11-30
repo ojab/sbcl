@@ -15,9 +15,10 @@ CFLAGS:=-I../src/runtime $(CFLAGS)
 LDFLAGS:=$(LDFLAGS)
 LDLIBS:=$(OS_LIBS)
 
-all: grovel-headers determine-endianness where-is-mcontext mmap-rwx avx2
+all: grovel-headers determine-endianness where-is-mcontext mmap-rwx avx2 rs-offsets
 
 clean:
 	rm -f *.o grovel-headers determine-endianness where-is-mcontext mmap-rwx avx2
+	rm -f rs-offsets
 	rm -f *.exe
 	rm -fr *.dSYM

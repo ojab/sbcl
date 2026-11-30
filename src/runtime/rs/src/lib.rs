@@ -16,6 +16,12 @@ mod genesis {
     include!(concat!(env!("OUT_DIR"), "/genesis.rs"));
 }
 
+/// Struct offsets and sizes emitted by rs-offsets.c (via build.rs).
+mod offsets {
+    #![allow(dead_code)] // not every module needs every offset
+    include!(concat!(env!("OUT_DIR"), "/offsets.rs"));
+}
+
 mod hopscotch;
 mod hopscotch_objhash;
 mod math;

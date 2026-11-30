@@ -9,6 +9,8 @@ use std::fs;
 use std::path::Path;
 
 const HEADER: &str = "../genesis/sbcl.h";
+/// Struct offsets and sizes, emitted by rs-offsets.c.
+const OFFSETS: &str = "../../../output/rust-offsets.h"; // from src/runtime/rs
 
 fn find_define(text: &str, name: &str) -> Option<u64> {
     for line in text.lines() {
@@ -24,6 +26,34 @@ fn find_define(text: &str, name: &str) -> Option<u64> {
         }
     }
     None
+}
+
+/// Collect every `#define RUST_<NAME> <value>` into a Rust constant of
+/// the same name.
+fn offsets_module(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        if it.next() != Some("#define") {
+            continue;
+        }
+        let Some(name) = it.next() else { continue };
+        let Some(tok) = it.next() else { continue };
+        if !name.starts_with("RUST_") {
+            continue;
+        }
+        let val: u64 = tok
+            .trim_end_matches(['/', '*'])
+            .parse()
+            .unwrap_or_else(|_| panic!("bad offset {name}: {tok}"));
+        // RUST_OFFSET_thread__field -> OFFSET_THREAD__FIELD
+        let const_name = name.trim_start_matches("RUST_").to_uppercase();
+        out.push_str(&format!("pub const {}: usize = {};\n", const_name, val));
+    }
+    if out.is_empty() {
+        panic!("no RUST_* definitions in {OFFSETS}");
+    }
+    out
 }
 
 fn has_feature(text: &str, name: &str) -> bool {
@@ -53,6 +83,7 @@ fn main() {
         "COMPLEX_DOUBLE_FLOAT_WIDETAG",
         "SIMPLE_ARRAY_WIDETAG",
         "SIMPLE_BASE_STRING_WIDETAG",
+        "UNBOUND_MARKER_WIDETAG",
     ] {
         let val = find_define(&text, name)
             .unwrap_or_else(|| panic!("{} not found in {}", name, HEADER));
@@ -69,6 +100,20 @@ fn main() {
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("genesis.rs"), out)
         .unwrap();
 
+    println!("cargo:rerun-if-changed={}", OFFSETS);
+    let offsets = fs::read_to_string(OFFSETS).unwrap_or_else(|e| {
+        panic!(
+            "cannot read {} ({}); src/runtime/GNUmakefile builds it with \
+             tools-for-build/rs-offsets.c before cargo runs",
+            OFFSETS, e
+        )
+    });
+    fs::write(
+        Path::new(&env::var("OUT_DIR").unwrap()).join("offsets.rs"),
+        offsets_module(&offsets),
+    )
+    .unwrap();
+
     for feature in [
         "LISP_FEATURE_GENERATIONAL",
         "LISP_FEATURE_SB_SAFEPOINT",
@@ -76,6 +121,7 @@ fn main() {
         "LISP_FEATURE_LINUX",
         "LISP_FEATURE_BSD",
         "LISP_FEATURE_WIN32",
+        "LISP_FEATURE_SB_THREAD",
         "LISP_FEATURE_OS_PROVIDES_POSIX_SPAWN",
         "LISP_FEATURE_OS_PROVIDES_CLOSE_RANGE_WRAPPER",
         "LISP_FEATURE_OPENBSD",

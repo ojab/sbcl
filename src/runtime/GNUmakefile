@@ -115,6 +115,14 @@ else
   RUST_WHOLE_ARCHIVE_END = -Wl,--no-whole-archive
 endif
 RUST_OBJ = rs/target/$(RUST_PROFILE_DIR)/sbcl_rust_runtime.o
+# Struct offsets the Rust code needs, emitted by the C compiler (see
+# tools-for-build/rs-offsets.c) and parsed by rs/build.rs.  Layouts of
+# struct thread and friends come from Lisp defstructs via genesis, with
+# C padding, so only the compiler can say what they are.
+# Written to output/ rather than genesis/, which the bootstrap compares
+# against the host build's copy of that directory.
+RUST_OFFSETS_H = ../../output/rust-offsets.h
+RUST_OFFSETS_TOOL = ../../tools-for-build/rs-offsets
 # var-io.c itself is NOT listed: it now contains only the ZSTD vector
 # compression, which stays in C (and is empty unless
 # SB_CORE_COMPRESSION).  The codec lives in var-io-codec.c.
@@ -141,7 +149,14 @@ SRCS = $(C_SRC) ${ASSEM_SRC}
 
 OBJS = $(C_SRC:.c=.o) $(ASSEM_SRC:.S=.o) ../../tlsf-bsd/tlsf/tlsf.o $(RUST_OBJS)
 
-$(RUST_LIB): $(wildcard rs/Cargo.toml rs/.cargo/config.toml rs/src/*.rs)
+$(RUST_OFFSETS_TOOL): ../../tools-for-build/rs-offsets.c $(wildcard genesis/*.h)
+	$(MAKE) -C ../../tools-for-build rs-offsets
+
+$(RUST_OFFSETS_H): $(RUST_OFFSETS_TOOL)
+	$(RUST_OFFSETS_TOOL) > $@.tmp && mv $@.tmp $@
+
+$(RUST_LIB): $(wildcard rs/Cargo.toml rs/.cargo/config.toml rs/src/*.rs) \
+		$(RUST_OFFSETS_H)
 	cd rs && cargo build $(RUST_CARGO_FLAGS)
 
 $(RUST_OBJ): $(RUST_LIB)
@@ -258,7 +273,7 @@ TAGS tags: $(SRCS) $(HEADERS) $(INC)
 clean:
 	-rm -f *.[do] ../../tlsf-bsd/tlsf/tlsf.o $(TARGET) *.tmp libsbcl.a \
  ldb unit-tests libsbcl.a shrinkwrap-sbcl* sbcl.mk core
-	-rm -rf rs/target
+	-rm -rf rs/target ../../output/rust-offsets.h
 
 %.d: %.c
 	@$(CC) $(DEPEND_FLAGS) $(CPPFLAGS) $< > $@.tmp; \

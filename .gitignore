@@ -45,6 +45,11 @@
 /tools-for-build/grovel-headers
 /tools-for-build/grovel-headers.exe
 /tools-for-build/mmap-rwx
+/tools-for-build/rs-offsets
+/tools-for-build/rs-offsets.exe
+# An earlier revision of this tool was built here; ignore stale copies.
+/src/runtime/rs-offsets
+/src/runtime/rs-offsets.exe
 /tools-for-build/where-is-mcontext
 /contrib/asdf/asdf-upstream
 /doc/manual/*.html
