@@ -251,6 +251,7 @@ fn main() {
         "VALUE_CELL_WIDETAG",
         "WEAK_POINTER_WIDETAG",
         "DSD_INDEX_SHIFT",
+        "HAVE_GC_STW_SIGNAL",
         "DSD_RAW_TYPE_MASK",
     ] {
         let val = find_define(&text, name)
@@ -370,6 +371,7 @@ fn main() {
         "LISP_FEATURE_STACK_GROWS_DOWNWARD_NOT_UPWARD",
         "LISP_FEATURE_COMPACT_SYMBOL",
         "LISP_FEATURE_LINKAGE_SPACE",
+        "LISP_FEATURE_TLS_BASED_MV_RETURN",
         "LISP_FEATURE_ANSI_COMPLIANT_LOAD_TRUENAME",
         "LISP_FEATURE_ARM64",
         "LISP_FEATURE_ARM",

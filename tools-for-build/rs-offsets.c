@@ -374,6 +374,13 @@ int main(void)
     OFFSET(symbol, value);
     OFFSET(symbol, info);
     OFFSET(code, boxed_size);
+    /* breakpoint.c: the constant pool of a code object, and the linkage
+     * cells of the two static symbols a trap calls. */
+    OFFSET(code, constants);
+    printf("#define RUST_HANDLE_BREAKPOINT_FNAME_INDEX %d\n",
+           HANDLE_BREAKPOINT_fname_index);
+    printf("#define RUST_HANDLE_SINGLE_STEP_TRAP_FNAME_INDEX %d\n",
+           HANDLE_SINGLE_STEP_TRAP_fname_index);
     /* The two vitals-location ranges of static space, and the two
      * predicates coalesce.c uses to decide what an object is. */
     /* Cast to lispobj rather than subtracting pointers: integer

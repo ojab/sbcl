@@ -60,6 +60,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     "cfg(lisp_feature_stack_grows_downward_not_upward)",
     "cfg(lisp_feature_compact_symbol)",
     "cfg(lisp_feature_linkage_space)",
+    "cfg(lisp_feature_tls_based_mv_return)",
     "cfg(lisp_feature_ansi_compliant_load_truename)",
     "cfg(lisp_feature_arm64)",
     "cfg(lisp_feature_arm)",

@@ -143,6 +143,20 @@ ifneq ($(or $(LISP_FEATURE_SB_THREAD),$(LISP_FEATURE_X86_64)),)
 # static symbol linkage machinery.
 RUST_PORTED_SRC += funcall.c
 endif
+ifdef LISP_FEATURE_X86_64
+ifndef LISP_FEATURE_WIN32
+ifdef LISP_FEATURE_LINKAGE_SPACE
+ifeq ($(LISP_FEATURE_TLS_BASED_MV_RETURN),)
+# breakpoint.c is ported for the x86-64 build that finds the trapped pc's
+# code object by looking it up, and whose traps do not have to save the
+# thread's multiple-value buffer.  The reg_LRA architectures (ppc, mips),
+# win32, builds without the linkage space and tls-based-mv-return builds
+# keep the C file.
+RUST_PORTED_SRC += breakpoint.c
+endif
+endif
+endif
+endif
 
 ifndef LISP_FEATURE_WIN32
 # runtime.c's startup driver calls into the C startup path it drives, and the

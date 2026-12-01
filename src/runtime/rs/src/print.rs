@@ -917,9 +917,23 @@ unsafe fn code_trailer_len(code: *const Lispobj) -> u16 {
 /// # Safety
 ///
 /// CODE must point at a code object.
-unsafe fn code_text_start(code: *const Lispobj) -> *mut u8 {
+pub(crate) unsafe fn code_text_start(code: *const Lispobj) -> *mut u8 {
     // SAFETY: per the contract.
     unsafe { (code as *mut u8).add(code_boxed_len(code)) }
+}
+
+/// `code_text_size()`: the length in bytes of the unboxed portion of a code
+/// object, excluding the trailer.  A trap's offset into the text is checked
+/// against it.
+///
+/// # Safety
+///
+/// CODE must point at a code object.
+pub(crate) unsafe fn code_text_size(code: *const Lispobj) -> usize {
+    // SAFETY: per the contract.
+    unsafe {
+        code_words(code) * N_WORD_BYTES - code_boxed_len(code) - code_trailer_len(code) as usize
+    }
 }
 
 /// `code_fun_table()`: the trailer's last 4-byte word, just past the offsets.

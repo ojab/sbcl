@@ -27,6 +27,17 @@ mod offsets {
     include!(concat!(env!("OUT_DIR"), "/offsets.rs"));
 }
 
+// breakpoint.c is ported for the configuration whose find_code looks the pc
+// up in the code table, and which keeps multiple values off the thread:
+// reg_LRA architectures, win32, builds without the linkage space and the
+// tls-based-mv-return builds keep the C file.
+#[cfg(all(
+    lisp_feature_x86_64,
+    lisp_feature_linkage_space,
+    not(lisp_feature_win32),
+    not(lisp_feature_tls_based_mv_return)
+))]
+mod breakpoint;
 // dynbind.c's threaded variant; the single-threaded one stays in C.
 #[cfg(lisp_feature_sb_thread)]
 mod coalesce;
