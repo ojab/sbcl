@@ -1259,7 +1259,7 @@ unsafe extern "C" {
         memsize_options: *mut MemSizeOptions,
     ) -> i64;
     fn os_init();
-    fn allocate_hardwired_spaces(exec: c_int);
+    fn allocate_hardwired_spaces(soft: bool) -> bool;
     fn gc_init();
     fn load_core_file(file: *mut c_char, file_offset: i64, merge_core_pages: c_int) -> InitFunctions;
     fn tzset();
@@ -1272,7 +1272,10 @@ unsafe extern "C" {
     fn safepoint_init();
     fn arch_install_interrupt_handlers();
     fn os_install_interrupt_handlers();
-    fn ll_install_handler(signal: c_int, handler: *mut c_void);
+    fn ll_install_handler(
+        signal: c_int,
+        handler: Option<unsafe extern "C" fn(c_int, *mut c_void, *mut c_void)>,
+    );
     fn create_main_lisp_thread(lispfun: crate::support::Lispobj);
     fn free(ptr: *mut c_void);
     fn strcmp(a: *const c_char, b: *const c_char) -> c_int;
@@ -1285,9 +1288,9 @@ unsafe extern "C" {
     ) -> *mut u8;
     fn sb_query_os_page_size();
     #[cfg(lisp_feature_sb_safepoint)]
-    fn thruption_handler();
+    fn thruption_handler(signal: c_int, info: *mut c_void, context: *mut c_void);
     #[cfg(all(not(lisp_feature_sb_safepoint), lisp_feature_sb_thread))]
-    fn sig_stop_for_gc_handler();
+    fn sig_stop_for_gc_handler(signal: c_int, info: *mut c_void, context: *mut c_void);
 }
 
 /// `sigset_t`, as glibc declares it (1024 bits).
@@ -1401,7 +1404,7 @@ pub unsafe extern "C" fn initialize_lisp(
         // exec'd nor unmapped the mappings already obtained, so it is
         // unhelpful to try again here.
         if !have_hardwired_spaces {
-            allocate_hardwired_spaces(1);
+            allocate_hardwired_spaces(true);
         }
         gc_init();
 
@@ -1490,9 +1493,9 @@ pub unsafe extern "C" fn initialize_lisp(
         arch_install_interrupt_handlers();
         os_install_interrupt_handlers();
         #[cfg(lisp_feature_sb_safepoint)]
-        ll_install_handler(SIGURG, thruption_handler as *mut c_void);
+        ll_install_handler(SIGURG, Some(thruption_handler));
         #[cfg(all(not(lisp_feature_sb_safepoint), lisp_feature_sb_thread))]
-        ll_install_handler(SIG_STOP_FOR_GC, sig_stop_for_gc_handler as *mut c_void);
+        ll_install_handler(SIG_STOP_FOR_GC, Some(sig_stop_for_gc_handler));
 
         // Pass the core filename and the processed argv into Lisp; they are
         // processed further there.

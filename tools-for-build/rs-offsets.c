@@ -58,6 +58,7 @@
 #include "lispregs.h"
 #include "os.h"
 #include "linux-os.h"
+#include <ucontext.h>
 #include "elfcore-arch.h"
 #include "gc.h"
 #include "thread.h"
@@ -374,6 +375,37 @@ int main(void)
     OFFSET(symbol, value);
     OFFSET(symbol, info);
     OFFSET(code, boxed_size);
+#if defined LISP_FEATURE_LINUX && defined LISP_FEATURE_X86_64
+    /* x86-64-linux-os.c: the signal context's register file, FP area and
+     * signal mask, the register numbers, and the fault address's place in
+     * siginfo. */
+    printf("#define RUST_OFFSET_UCONTEXT__GREG0 %lu\n",
+           (unsigned long)offsetof(ucontext_t, uc_mcontext.gregs[0]));
+    printf("#define RUST_OFFSET_UCONTEXT__FPREGS %lu\n",
+           (unsigned long)offsetof(ucontext_t, uc_mcontext.fpregs));
+    printf("#define RUST_OFFSET_UCONTEXT__UC_SIGMASK %lu\n",
+           (unsigned long)offsetof(ucontext_t, uc_sigmask));
+    printf("#define RUST_SIZEOF_GREG %lu\n", (unsigned long)sizeof(greg_t));
+    printf("#define RUST_OFFSET_FPSTATE__CWD %lu\n",
+           (unsigned long)offsetof(struct _fpstate, cwd));
+    printf("#define RUST_OFFSET_FPSTATE__MXCSR %lu\n",
+           (unsigned long)offsetof(struct _fpstate, mxcsr));
+    printf("#define RUST_OFFSET_FPSTATE___XMM %lu\n",
+           (unsigned long)offsetof(struct _fpstate, _xmm));
+    printf("#define RUST_SIZEOF__XMMREG %lu\n", (unsigned long)sizeof(struct _xmmreg));
+    printf("#define RUST_OFFSET_XSTATE__YMMH %lu\n",
+           (unsigned long)offsetof(struct _xstate, ymmh));
+    printf("#define RUST_OFFSET_SIGINFO__SI_ADDR %lu\n",
+           (unsigned long)offsetof(siginfo_t, si_addr));
+    printf("#define RUST_SIG_MEMORY_FAULT %d\n", SIG_MEMORY_FAULT);
+#define EMIT_REG(name) printf("#define RUST_REG_" #name " %d\n", REG_##name)
+    EMIT_REG(RAX); EMIT_REG(RCX); EMIT_REG(RDX); EMIT_REG(RBX);
+    EMIT_REG(RSP); EMIT_REG(RBP); EMIT_REG(RSI); EMIT_REG(RDI);
+    EMIT_REG(R8); EMIT_REG(R9); EMIT_REG(R10); EMIT_REG(R11);
+    EMIT_REG(R12); EMIT_REG(R13); EMIT_REG(R14); EMIT_REG(R15);
+    EMIT_REG(RIP); EMIT_REG(EFL);
+#undef EMIT_REG
+#endif
     /* breakpoint.c: the constant pool of a code object, and the linkage
      * cells of the two static symbols a trap calls. */
     OFFSET(code, constants);

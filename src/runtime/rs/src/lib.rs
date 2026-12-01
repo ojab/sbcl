@@ -65,6 +65,11 @@ mod os_common;
 // 32-bit build, whose off_t needs the lseek64 family, keeps the C file.
 #[cfg(all(lisp_feature_largefile, target_pointer_width = "64"))]
 mod largefile;
+// The Linux OS layer is ported for x86-64: the other architectures find a
+// fault address with a function rather than siginfo's field, and keep the C
+// file.
+#[cfg(all(lisp_feature_linux, lisp_feature_x86_64))]
+mod linux_os;
 // linux-mman.c needs the mmap system call, which is what the use-sys-mmap
 // feature selects; a linux build without it keeps the C file.
 #[cfg(all(lisp_feature_linux, lisp_feature_use_sys_mmap))]
@@ -97,6 +102,8 @@ mod var_io_compress;
 // wrap.c's unix half; the win32 half stays in C.
 #[cfg(not(lisp_feature_win32))]
 mod wrap;
+#[cfg(all(lisp_feature_linux, lisp_feature_x86_64))]
+mod x86_64_linux_os;
 // time.c's win32 variant is not ported; see GNUmakefile, which keys
 // the C_SRC filtering off the same feature.
 #[cfg(not(lisp_feature_win32))]

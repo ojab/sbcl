@@ -158,6 +158,16 @@ endif
 endif
 endif
 
+ifdef LISP_FEATURE_LINUX
+ifdef LISP_FEATURE_X86_64
+# The Linux OS layer is ported for x86-64: the futex and personality code
+# is generic, but the memory-fault handler reads the fault address from
+# siginfo, which is the Intel spelling; the other architectures call a
+# function for it and keep the C files.
+RUST_PORTED_SRC += linux-os.c x86-64-linux-os.c
+endif
+endif
+
 ifdef LISP_FEATURE_LARGEFILE
 ifeq ($(LISP_FEATURE_64_BIT),1)
 # largefile.c's wrappers are one-line forwards when off_t is already 64
