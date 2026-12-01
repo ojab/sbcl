@@ -352,6 +352,12 @@ endif
 endif
 endif
 
+ifndef LISP_FEATURE_SB_SAFEPOINT
+# safepoint.c is empty in a non-safepoint build; the safepoint implementation
+# itself is not ported and keeps the C file.
+RUST_PORTED_SRC += safepoint.c
+endif
+
 # C that only a Rust build needs: the few things Rust cannot express, whose C
 # homes are otherwise ported and no longer compiled.  Not part of the C build,
 # where the originals still define them.
