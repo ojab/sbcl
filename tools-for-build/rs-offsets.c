@@ -377,6 +377,28 @@ int main(void)
     /* breakpoint.c: the constant pool of a code object, and the linkage
      * cells of the two static symbols a trap calls. */
     OFFSET(code, constants);
+    /* linux-mman.c: the space attributes and protections from os.h, and
+     * the mmap flags a platform may not have (0 when it does not, so that
+     * a flag test reads like the C's #ifdef). */
+    printf("#define RUST_IS_GUARD_PAGE %d\n", IS_GUARD_PAGE);
+    printf("#define RUST_ALLOCATE_LOW %d\n", ALLOCATE_LOW);
+    printf("#define RUST_OS_VM_PROT_ALL %d\n", OS_VM_PROT_ALL);
+    printf("#define RUST_OS_VM_PROT_NONE %d\n", OS_VM_PROT_NONE);
+#ifdef MAP_STACK
+    printf("#define RUST_MAP_STACK 0x%x\n", MAP_STACK);
+#else
+    printf("#define RUST_MAP_STACK 0\n");
+#endif
+#ifdef MAP_32BIT
+    printf("#define RUST_MAP_32BIT 0x%x\n", MAP_32BIT);
+#else
+    printf("#define RUST_MAP_32BIT 0\n");
+#endif
+#ifdef MAP_FIXED_NOREPLACE
+    printf("#define RUST_MAP_FIXED_NOREPLACE 0x%x\n", MAP_FIXED_NOREPLACE);
+#else
+    printf("#define RUST_MAP_FIXED_NOREPLACE 0\n");
+#endif
     printf("#define RUST_HANDLE_BREAKPOINT_FNAME_INDEX %d\n",
            HANDLE_BREAKPOINT_fname_index);
     printf("#define RUST_HANDLE_SINGLE_STEP_TRAP_FNAME_INDEX %d\n",

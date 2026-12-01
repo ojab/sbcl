@@ -158,6 +158,12 @@ endif
 endif
 endif
 
+ifdef LISP_FEATURE_USE_SYS_MMAP
+# linux-mman.c maps the GC's spaces with the system call; a build that uses
+# the C library's mmap keeps the C file.
+RUST_PORTED_SRC += linux-mman.c
+endif
+
 ifndef LISP_FEATURE_WIN32
 # runtime.c's startup driver calls into the C startup path it drives, and the
 # win32 variant has its own.
@@ -269,9 +275,21 @@ $(TARGET): $(LIBSBCL)
 
 # tests/heap-reloc/fake-mman.c supports linux and x86-64-darwin.
 # This recipe may or may not work for other arch/os combinations
+#
+# The mock replaces os_alloc_gc_space.  A C runtime is an archive, so
+# filtering linux-mman.o out keeps the mock the only definition; a Rust
+# runtime is a single object, so the two have to be allowed to coexist and
+# the first one in the link, the mock, wins.  The Darwin linker has no such
+# option.
+ifeq ($(USE_RUST_RUNTIME),yes)
+ifdef LISP_FEATURE_ELF
+HEAP_RELOC_LDFLAGS = -Wl,-z,muldefs
+endif
+endif
 heap-reloc-test: ../../tests/heap-reloc/fake-mman.c $(OBJS)
 	$(CC) ${LINKFLAGS} $(CPPFLAGS) -o $@ ../../tests/heap-reloc/fake-mman.c \
-		$(filter-out darwin-mman.o linux-mman.o,$(OBJS)) $(LIBS)
+		$(filter-out darwin-mman.o linux-mman.o,$(OBJS)) $(LIBS) \
+		$(HEAP_RELOC_LDFLAGS)
 
 # Enable compiling gencgc with even more assertions and/or
 # data collection, with COMPILING_TESTS. Not really used yet.

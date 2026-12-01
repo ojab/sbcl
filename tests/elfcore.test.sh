@@ -183,11 +183,15 @@ run_sbcl --script ../tools-for-build/elftool.lisp split \
 $TEST_DIRECTORY/elfcore-test $SBCL_ARGS --eval '(assert (zerop (f 1 2 3)))' --quit
 echo Custom core: PASS
 
+# The mock mman replaces os_alloc_gc_space.  In a C runtime the linker
+# simply never pulls linux-mman.o, but the Rust runtime is one object, so
+# the two definitions have to be allowed to coexist; the first one in the
+# link, the mock, wins.
 ./run-compiler.sh -no-pie -g -o $TEST_DIRECTORY/relocating-elfcore-test \
   $TEST_DIRECTORY/elfcore-test.s \
   $TEST_DIRECTORY/elfcore-test-core.o \
   $SBCL_PWD/../tests/heap-reloc/fake-mman.c \
-  $SBCL_PWD/../src/runtime/libsbcl.a -lm -lpthread ${m_arg}
+  $SBCL_PWD/../src/runtime/libsbcl.a -Wl,-z,muldefs -lm -lpthread ${m_arg}
 
 (cd $SBCL_PWD/../src/runtime ; rm -f libsbcl.a)
 

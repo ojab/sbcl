@@ -61,6 +61,10 @@ mod support;
 // Windows variant of what is here.
 #[cfg(not(lisp_feature_win32))]
 mod os_common;
+// linux-mman.c needs the mmap system call, which is what the use-sys-mmap
+// feature selects; a linux build without it keeps the C file.
+#[cfg(all(lisp_feature_linux, lisp_feature_use_sys_mmap))]
+mod linux_mman;
 mod parse;
 // print.c's non-recursive half: dyndebug_init, the string and classoid
 // name accessors, and the printer's bookkeeping.  print_obj and the
