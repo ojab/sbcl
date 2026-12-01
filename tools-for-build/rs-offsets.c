@@ -40,6 +40,7 @@
 #include "code.h"
 #include "genesis/closure.h"
 #include "genesis/cons.h"
+#include "genesis/arena.h"
 #include "genesis/compiled-debug-info.h"
 #include "genesis/defstruct-description.h"
 #include "genesis/vector.h"
@@ -435,6 +436,29 @@ int main(void)
     printf("#define RUST_REAL_SIGSET_SIZE_BYTES %d\n", NSIG / 8);
     /* backtrace.c's describe_thread_state prints the pending handler. */
     OFFSET(interrupt_data, pending_handler);
+    /* arena.c: the arena's slots and the per-thread allocation hints. */
+    OFFSET(arena, uw_current_block);
+    OFFSET(arena, uw_first_block);
+    OFFSET(arena, uw_huge_objects);
+    OFFSET(arena, uw_original_size);
+    OFFSET(arena, uw_growth_amount);
+    OFFSET(arena, uw_huge_object_threshold);
+    OFFSET(arena, uw_size_limit);
+    OFFSET(arena, uw_length);
+    OFFSET(arena, uw_bytes_wasted);
+    OFFSET(arena, hidden);
+    OFFSET(arena, link);
+    OFFSET(arena, userdata);
+    OFFSET(arena, uw_token);
+    SIZEOF(arena);
+    OFFSET(extra_thread_data, mixed_page_hint);
+    OFFSET(extra_thread_data, cons_page_hint);
+    OFFSET(hash_table, next_weak_hash_table);
+    printf("#define RUST_FREE_TLS_INDEX_VALUE_OFFSET %lu\n",
+           (unsigned long)((lispobj)FREE_TLS_INDEX - LOWTAG_MASK - STATIC_SPACE_START
+                           + offsetof(struct symbol, value)));
+    printf("#define RUST_WEAK_VECTOR_VISITED_BIT %lu\n", (unsigned long)WEAK_VECTOR_VISITED_BIT);
+    printf("#define RUST_HOPSCOTCH_HASH_FUN_DEFAULT %d\n", HOPSCOTCH_HASH_FUN_DEFAULT);
 #endif
 
     /* save.c: the thread slots the saver clears, the sizes of the core

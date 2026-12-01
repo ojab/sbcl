@@ -159,6 +159,19 @@ mod sprof;
     not(lisp_feature_nonstop_foreign_call)
 ))]
 mod alloc;
+// arena.c's Linux x86-64 GENCGC build with the tiny futex lock; other
+// configurations and mark-region keep the C file.
+#[cfg(all(
+    lisp_feature_linux,
+    lisp_feature_x86_64,
+    lisp_feature_sb_thread,
+    lisp_feature_generational,
+    lisp_feature_immobile_space,
+    lisp_feature_sb_futex,
+    not(lisp_feature_sb_safepoint),
+    not(lisp_feature_mark_region_gc)
+))]
+mod arena;
 // x86-64-arch.c's Linux x86-64 build with linkage/immobile space, soft card
 // marks, futexes and INT3 breakpoints.  Other configurations keep the C file.
 #[cfg(all(

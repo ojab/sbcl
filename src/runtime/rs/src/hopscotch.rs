@@ -50,7 +50,7 @@ pub struct HopscotchTable {
     compare: Option<unsafe extern "C" fn(usize, usize) -> i32>,
     mask: u32,
     hop_range: i32,
-    count: i32,
+    pub(crate) count: i32,
     threshold: i32,  // max count before sizing up
     prev_size: i32,  // in cells, as specified to hopscotch_create()
     mem_size: usize, // in bytes, for zero-filling when done using
@@ -62,7 +62,7 @@ pub struct HopscotchTable {
     rehashing: c_char,  // set to 1 during rehash
 }
 
-const HOPSCOTCH_HASH_FUN_DEFAULT: i32 = 1;
+pub(crate) const HOPSCOTCH_HASH_FUN_DEFAULT: i32 = 1;
 const HOPSCOTCH_HASH_FUN_MIX: i32 = 2;
 const HOPSCOTCH_STRING_HASH: i32 = 3;
 pub(crate) const HOPSCOTCH_VECTOR_HASH: i32 = 4;
