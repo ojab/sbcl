@@ -323,6 +323,17 @@ RUST_PORTED_SRC += run-program.c
 RUST_PORTED_SRC += os-common.c
 endif
 
+# globals.c's threaded build: Rust owns the globals; current_thread is
+# compiler TLS, and the genesis name tables and dyndebug struct keep their C
+# layout, so those three live in rust-shims.c.
+ifdef LISP_FEATURE_SB_THREAD
+ifdef LISP_FEATURE_GCC_TLS
+ifndef LISP_FEATURE_WIN32
+RUST_PORTED_SRC += globals.c
+endif
+endif
+endif
+
 # C that only a Rust build needs: the few things Rust cannot express, whose C
 # homes are otherwise ported and no longer compiled.  Not part of the C build,
 # where the originals still define them.

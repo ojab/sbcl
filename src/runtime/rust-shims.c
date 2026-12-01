@@ -62,3 +62,14 @@ unsigned long sb_alt_stack_size(void)
     return 32 * SIGSTKSZ;
 #endif
 }
+
+#if defined(LISP_FEATURE_SB_THREAD) && defined(LISP_FEATURE_GCC_TLS) \
+    && !defined(LISP_FEATURE_WIN32)
+/* globals.c's threaded residue.  The Rust crate owns every global in that
+ * file, but three definitions cannot be expressed there: the compiler thread
+ * local current_thread, and the genesis name tables and dyndebug struct whose
+ * layout is the C compiler's. */
+struct dyndebug_config dyndebug_config;
+#include "genesis/tagnames.h"
+__thread struct thread *current_thread;
+#endif
