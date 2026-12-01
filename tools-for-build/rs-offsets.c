@@ -462,6 +462,9 @@ int main(void)
     OFFSET(weak_pointer, value);
     printf("#define RUST_LFLIST_NODE_LAYOUT_ID %d\n", LFLIST_NODE_LAYOUT_ID);
     printf("#define RUST_PAGE_TYPE_UNBOXED %d\n", PAGE_TYPE_UNBOXED);
+    printf("#define RUST_LINKAGE_NAME_MAP_VALUE_OFFSET %lu\n",
+           (unsigned long)((lispobj)LINKAGE_NAME_MAP - LOWTAG_MASK - STATIC_SPACE_START
+                           + offsetof(struct symbol, value)));
     printf("#define RUST_IMMOBILE_CODEBLOB_TREE_VALUE_OFFSET %lu\n",
            (unsigned long)((lispobj)IMMOBILE_CODEBLOB_TREE - LOWTAG_MASK - STATIC_SPACE_START
                            + offsetof(struct symbol, value)));

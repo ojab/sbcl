@@ -343,6 +343,8 @@ ifdef LISP_FEATURE_RELOCATABLE_STATIC_SPACE
 ifndef LISP_FEATURE_SB_SAFEPOINT
 ifndef LISP_FEATURE_MARK_REGION_GC
 RUST_PORTED_SRC += immobile-space.c
+RUST_PORTED_SRC += gc-common.c
+GC_COMMON_SPLIT = yes
 endif
 endif
 endif
@@ -367,6 +369,9 @@ ifeq ($(USE_RUST_RUNTIME),yes)
 C_SRC := $(filter-out $(RUST_PORTED_SRC),$(C_SRC))
 ifndef LISP_FEATURE_WIN32
 C_SRC += $(RUST_ONLY_SRC)
+ifdef GC_COMMON_SPLIT
+C_SRC += gc-common-remainder.c
+endif
 endif
 RUST_OBJS = $(RUST_OBJ)
 # wrap.c keeps its win32 half in C and compiles out the parts that
