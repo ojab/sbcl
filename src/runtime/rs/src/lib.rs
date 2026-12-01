@@ -87,6 +87,20 @@ mod regnames;
     lisp_feature_immobile_space
 ))]
 mod coreparse;
+// thread.c's Linux x86-64 signal-driven build; the safepoint build keeps the
+// C file, and the ldb crate supplies the stubs ldb needs.
+#[cfg(all(
+    lisp_feature_linux,
+    lisp_feature_x86_64,
+    lisp_feature_immobile_space,
+    lisp_feature_sb_thread,
+    not(lisp_feature_sb_safepoint),
+    not(lisp_feature_ultrafutex),
+    not(lisp_feature_os_thread_stack),
+    not(lisp_feature_nonstop_foreign_call),
+    not(feature = "ldb")
+))]
+mod thread;
 // save.c's gencgc build; a cheneygc build and win32 keep the C file.
 #[cfg(all(lisp_feature_generational, not(lisp_feature_win32)))]
 mod save;

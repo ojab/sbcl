@@ -164,6 +164,20 @@ ifdef LISP_FEATURE_IMMOBILE_SPACE
 # coreparse.c's ELF/gengc build; the loader reads siginfo-free structures but
 # uses the x86-64 fixup formats and the ELF-embedded-core symbols.
 RUST_PORTED_SRC += coreparse.c
+ifdef LISP_FEATURE_SB_THREAD
+ifndef LISP_FEATURE_SB_SAFEPOINT
+ifndef LISP_FEATURE_ULTRAFUTEX
+ifndef LISP_FEATURE_OS_THREAD_STACK
+ifndef LISP_FEATURE_NONSTOP_FOREIGN_CALL
+# thread.c's Linux x86-64 signal-driven build.  A safepoint build stops
+# threads in safepoint.c; the ultrafutex, OS-thread-stack and
+# nonstop-foreign-call builds keep the C file.
+RUST_PORTED_SRC += thread.c
+endif
+endif
+endif
+endif
+endif
 endif
 endif
 endif

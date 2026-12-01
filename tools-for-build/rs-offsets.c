@@ -436,6 +436,33 @@ int main(void)
     }
 #endif
 
+#ifdef LISP_FEATURE_SB_THREAD
+    /* thread.c: the thread and thread-instance slots it fills, the
+     * per-thread alloc region it allocates from, and the extra data's
+     * profiler semaphore. */
+    OFFSET(thread, os_address);
+    OFFSET(thread, sprof_enable);
+    OFFSET(thread_state_word, user_thread_p);
+    OFFSET(thread_state_word, alien_stack_guard_page_protected);
+    OFFSET(thread_state_word, binding_stack_guard_page_protected);
+    OFFSET(thread_instance, ephemeral_p);
+    OFFSET(thread_instance, uw_primitive_thread);
+    OFFSET(thread_instance, os_tid);
+    OFFSET(thread_instance, uw_os_thread);
+    OFFSET(thread_instance, uw_control_stack_start);
+    OFFSET(thread_instance, uw_control_stack_end);
+    OFFSET(thread_instance, startup_info);
+    OFFSET(thread_instance, _visible);
+    OFFSET(thread_instance, interruptions);
+    OFFSET(thread_instance, waiting_for);
+    OFFSET(thread_instance, alloc_histogram);
+#ifdef LISP_FEATURE_UNIX
+    OFFSET(extra_thread_data, sprof_sem);
+#endif
+    SIZEOF(thread_instance);
+    SIZEOF(extra_thread_data);
+#endif
+
     /* coreparse.c: the object fields the loader's relocator reads and
      * writes, the page/generation slots it initializes, and the two
      * static symbols whose slots hold the TLS map and the linkage names. */
