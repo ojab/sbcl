@@ -71,7 +71,7 @@ unsafe extern "C" {
     fn gc_init_immobile();
     fn calc_immobile_space_bounds();
     fn write_protect_immobile_space();
-    fn os_preinit(argv: *mut *mut c_char, envp: *mut *mut c_char) -> bool;
+    fn os_preinit(argv: *mut *mut c_char, envp: *mut *mut c_char) -> c_int;
     fn sb_query_os_page_size();
     fn calc_asm_routine_bounds();
     fn ldb_monitor();
@@ -763,7 +763,7 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char, envp: *mut *m
         }
         sb_query_os_page_size();
         if setjmp(&raw mut ldb_toplevel as *mut c_void) == 0 {
-            let have_hardwired_spaces = os_preinit(argv, envp);
+            let have_hardwired_spaces = os_preinit(argv, envp) != 0;
             // Unlike ordinary startup, where personality() may turn ASLR off,
             // this cannot proceed if the preinit fails.
             if !have_hardwired_spaces {

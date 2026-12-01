@@ -158,6 +158,13 @@ endif
 endif
 endif
 
+ifdef LISP_FEATURE_GENERATIONAL
+ifndef LISP_FEATURE_WIN32
+# save.c's gencgc build: it walks the page table and generation counters.
+RUST_PORTED_SRC += save.c
+endif
+endif
+
 ifdef LISP_FEATURE_SB_THREAD
 ifndef LISP_FEATURE_SB_SAFEPOINT
 # stop-the-world.c's signal-driven build; the safepoint build stops the

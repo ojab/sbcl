@@ -58,6 +58,7 @@
 #include "lispregs.h"
 #include "os.h"
 #include "linux-os.h"
+#include "interrupt.h"
 #include <ucontext.h>
 #include "elfcore-arch.h"
 #include "gc.h"
@@ -401,6 +402,38 @@ int main(void)
     printf("#define RUST_TLS_GC_PENDING %d\n", GC_PENDING_tlsindex);
     printf("#define RUST_TLS_STOP_FOR_GC_PENDING %d\n", STOP_FOR_GC_PENDING_tlsindex);
     printf("#define RUST_REAL_SIGSET_SIZE_BYTES %d\n", NSIG / 8);
+#endif
+
+    /* save.c: the thread slots the saver clears, the sizes of the core
+     * file's structures, the run-time options header, and the page table's
+     * bitfield word. */
+    OFFSET(thread, current_catch_block);
+    OFFSET(thread, current_unwind_protect_block);
+    printf("#define RUST_TLS_PINNED_OBJECTS %d\n", PINNED_OBJECTS_tlsindex);
+    printf("#define RUST_SIZEOF_LISP_SIG_HANDLERS %lu\n",
+           (unsigned long)sizeof lisp_sig_handlers);
+    printf("#define RUST_SIZEOF_core_entry_elt %lu\n", (unsigned long)sizeof(core_entry_elt_t));
+    printf("#define RUST_SIZEOF_corefile_pte %lu\n", (unsigned long)sizeof(struct corefile_pte));
+    printf("#define RUST_RUNTIME_OPTIONS_MAGIC %lu\n", (unsigned long)RUNTIME_OPTIONS_MAGIC);
+    printf("#define RUST_RUNTIME_OPTIONS_WORDS %d\n", RUNTIME_OPTIONS_WORDS);
+#if defined LISP_FEATURE_GENCGC
+    OFFSET(page, gen);
+    OFFSET(generation, bytes_allocated);
+    printf("#define RUST_NUM_GENERATIONS %d\n", NUM_GENERATIONS);
+    printf("#define RUST_SIZEOF_GENERATION %lu\n", (unsigned long)sizeof(struct generation));
+    {
+        /* words_used_ is a bitfield, so its offset cannot be taken; hand
+         * Rust the storage word and the mask this compiler produced rather
+         * than restate the layout. */
+        struct page probe;
+        memset(&probe, 0, sizeof probe);
+        probe.words_used_ = 0x7FFF;
+        char *word_at = (char*)&probe + offsetof(struct page, type) - sizeof(page_words_t);
+        printf("#define RUST_OFFSET_PAGE__WORDS_USED %lu\n",
+               (unsigned long)(size_t)(word_at - (char*)&probe));
+        printf("#define RUST_PAGE_WORDS_USED_MASK 0x%x\n",
+               (unsigned)*(unsigned short*)word_at);
+    }
 #endif
 
 #if defined LISP_FEATURE_LINUX && defined LISP_FEATURE_X86_64

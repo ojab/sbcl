@@ -1249,7 +1249,7 @@ const _: () = assert!(
 
 unsafe extern "C" {
     fn clock_gettime(clock_id: c_int, tp: *mut Timespec) -> c_int;
-    fn os_preinit(argv: *mut *mut c_char, envp: *mut *mut c_char) -> bool;
+    fn os_preinit(argv: *mut *mut c_char, envp: *mut *mut c_char) -> c_int;
     fn interrupt_init();
     fn pthread_sigmask(how: c_int, set: *const SigSet, old: *mut SigSet) -> c_int;
     static blockable_sigset: SigSet;
@@ -1337,7 +1337,7 @@ pub unsafe extern "C" fn initialize_lisp(
         memsize_options.present_in_core = 0;
         sb_query_os_page_size();
 
-        let have_hardwired_spaces = os_preinit(argv, envp);
+        let have_hardwired_spaces = os_preinit(argv, envp) != 0;
 
         interrupt_init();
         // SETMASK rather than BLOCK, to clear the inherited sigmask.

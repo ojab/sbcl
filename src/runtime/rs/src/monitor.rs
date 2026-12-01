@@ -1082,7 +1082,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     // The GC's own entry points, and the two symbols the monitor has to look
     // at to invoke them the way the debugger wants to.
-    fn verify_heap(to: c_int, from: c_int);
+    fn verify_heap(to: *mut Lispobj, flags: c_int);
     fn collect_garbage(last_gen: c_int);
 }
 
@@ -1097,7 +1097,7 @@ pub unsafe extern "C" fn sb_mon_verify_cmd(_ptr: *mut *mut c_char, _io: *mut Ioc
     unsafe {
         gencgc_verbose = 1;
         crate::crash_dump::suspend_world();
-        verify_heap(0, 0);
+        verify_heap(core::ptr::null_mut(), 0);
         crate::crash_dump::unsuspend_world();
         0
     }

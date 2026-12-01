@@ -80,6 +80,9 @@ mod parse;
 // per-widetag printers stay in C.
 mod print;
 mod regnames;
+// save.c's gencgc build; a cheneygc build and win32 keep the C file.
+#[cfg(all(lisp_feature_generational, not(lisp_feature_win32)))]
+mod save;
 // stop-the-world.c's GCSIGNAL build; the safepoint build stops the world in
 // safepoint.c, and the ldb build has no world to stop and stubs it.
 #[cfg(all(
