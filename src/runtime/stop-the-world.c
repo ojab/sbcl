@@ -13,6 +13,7 @@
 #include "arch.h"
 #include "gc-assert.h"
 #include "gc.h"
+#include "gc-stats.h"
 #include "pseudo-atomic.h"
 #include "interrupt.h"
 #include "lispregs.h"
@@ -431,6 +432,15 @@ void gc_stop_the_world()
     atomic_store(&stopping_the_world, 0);
 #endif
     event_STW_end();
+#if defined COLLECT_GC_STATS && defined MEASURE_STOP_THE_WORLD_PAUSE
+    /* The world is stopped: that ends the stop phase and starts the
+     * collector's own time for this cycle. */
+    struct timespec stw_end_time;
+    clock_gettime(CLOCK_MONOTONIC, &stw_end_time);
+    stw_elapsed = (stw_end_time.tv_sec - stw_begin_realtime.tv_sec)*1000000000L
+                + (stw_end_time.tv_nsec - stw_begin_realtime.tv_nsec);
+    gc_start_time = stw_end_time;
+#endif
 }
 
 void gc_start_the_world()

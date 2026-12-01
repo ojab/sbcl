@@ -80,6 +80,14 @@ mod parse;
 // per-widetag printers stay in C.
 mod print;
 mod regnames;
+// stop-the-world.c's GCSIGNAL build; the safepoint build stops the world in
+// safepoint.c, and the ldb build has no world to stop and stubs it.
+#[cfg(all(
+    lisp_feature_sb_thread,
+    not(lisp_feature_sb_safepoint),
+    not(feature = "ldb")
+))]
+mod stop_the_world;
 // globals.c's non-threaded variant stays in C.
 #[cfg(lisp_feature_sb_thread)]
 mod globals;

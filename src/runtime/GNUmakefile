@@ -158,6 +158,14 @@ endif
 endif
 endif
 
+ifdef LISP_FEATURE_SB_THREAD
+ifndef LISP_FEATURE_SB_SAFEPOINT
+# stop-the-world.c's signal-driven build; the safepoint build stops the
+# world in safepoint.c, and a non-threaded build keeps the C stubs.
+RUST_PORTED_SRC += stop-the-world.c
+endif
+endif
+
 ifdef LISP_FEATURE_LINUX
 ifdef LISP_FEATURE_X86_64
 # The Linux OS layer is ported for x86-64: the futex and personality code

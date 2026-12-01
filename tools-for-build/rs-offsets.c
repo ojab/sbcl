@@ -375,6 +375,34 @@ int main(void)
     OFFSET(symbol, value);
     OFFSET(symbol, info);
     OFFSET(code, boxed_size);
+#ifdef LISP_FEATURE_SB_THREAD
+    /* stop-the-world.c: the state byte, the semaphores and counters past
+     * the thread struct, the TLS indices it reads and writes, and the
+     * signal-set size sigcopyset copies.  (The semaphores exist only in a
+     * GCSIGNAL build, which is the one that compiles this code.) */
+    OFFSET(thread, pseudo_atomic_bits);
+    OFFSET(thread, ffcall_active_p);
+    OFFSET(thread_state_word, state);
+    OFFSET(thread_state_word, control_stack_guard_page_protected);
+    OFFSET(extra_thread_data, interrupt_data);
+    OFFSET(interrupt_data, pending_mask);
+    OFFSET(interrupt_data, gc_blocked_deferrables);
+#if THREADS_USING_GCSIGNAL
+    OFFSET(extra_thread_data, state_sem);
+    OFFSET(extra_thread_data, state_not_running_sem);
+    OFFSET(extra_thread_data, state_not_stopped_sem);
+    OFFSET(extra_thread_data, state_not_running_waitcount);
+    OFFSET(extra_thread_data, state_not_stopped_waitcount);
+#endif
+    printf("#define RUST_STATE_RUNNING %d\n", STATE_RUNNING);
+    printf("#define RUST_STATE_STOPPED %d\n", STATE_STOPPED);
+    /* RUST_STATE_DEAD is emitted with the crash-dump preamble above. */
+    printf("#define RUST_TLS_GC_INHIBIT %d\n", GC_INHIBIT_tlsindex);
+    printf("#define RUST_TLS_GC_PENDING %d\n", GC_PENDING_tlsindex);
+    printf("#define RUST_TLS_STOP_FOR_GC_PENDING %d\n", STOP_FOR_GC_PENDING_tlsindex);
+    printf("#define RUST_REAL_SIGSET_SIZE_BYTES %d\n", NSIG / 8);
+#endif
+
 #if defined LISP_FEATURE_LINUX && defined LISP_FEATURE_X86_64
     /* x86-64-linux-os.c: the signal context's register file, FP area and
      * signal mask, the register numbers, and the fault address's place in

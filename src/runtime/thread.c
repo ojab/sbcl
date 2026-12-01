@@ -43,6 +43,7 @@
 #include "interr.h"             /* for lose() */
 #include "gc-assert.h"
 #include "gc.h"
+#include "gc-stats.h"
 #include "pseudo-atomic.h"
 #include "interrupt.h"
 #include "lispregs.h"
@@ -185,13 +186,9 @@ extern pthread_key_t ignore_stop_for_gc;
 #endif
 
 int show_gc_stats, n_gcs_done; // these may or may not get updated, it doesn't matter
-#if !defined COLLECT_GC_STATS && \
-  defined LISP_FEATURE_LINUX && defined LISP_FEATURE_SB_THREAD && defined LISP_FEATURE_64_BIT
-#define COLLECT_GC_STATS
-#endif
 #ifdef COLLECT_GC_STATS
-__attribute__((unused)) static struct timespec gc_start_time;
-__attribute__((unused)) static long stw_elapsed,
+struct timespec gc_start_time;
+long stw_elapsed,
     stw_min_duration = LONG_MAX, stw_max_duration, stw_sum_duration,
     gc_min_duration = LONG_MAX, gc_max_duration, gc_sum_duration;
 static void summarize_gc_stats(void) {
