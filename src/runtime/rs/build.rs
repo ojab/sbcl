@@ -231,6 +231,7 @@ fn main() {
         "READ_ONLY_CORE_SPACE_ID",
         "STATIC_CORE_SPACE_ID",
         "GC_STRATEGY_ID",
+        "PSEUDO_STATIC_GENERATION",
         "GENCGC_PAGE_SHIFT",
         "PERMGEN_CORE_SPACE_ID",
         "DYNAMIC_CORE_SPACE_ID",

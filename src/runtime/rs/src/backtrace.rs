@@ -340,7 +340,7 @@ unsafe fn code_total_nwords(code: *const c_void) -> usize {
 /// # Safety
 ///
 /// CODE must point at a code object.
-unsafe fn code_serialno(code: *const c_void) -> u32 {
+pub(crate) unsafe fn code_serialno(code: *const c_void) -> u32 {
     // SAFETY: per the contract.
     unsafe {
         let boxed = word(code, OFFSET_CODE__BOXED_SIZE) & 0xFFFF_FFFF;

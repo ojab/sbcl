@@ -452,6 +452,8 @@ int main(void)
      * profiler semaphore. */
     OFFSET(thread, os_address);
     OFFSET(thread, sprof_enable);
+    OFFSET(thread, sprof_data);
+    OFFSET(extra_thread_data, sprof_lock);
     OFFSET(thread_state_word, user_thread_p);
     OFFSET(thread_state_word, alien_stack_guard_page_protected);
     OFFSET(thread_state_word, binding_stack_guard_page_protected);

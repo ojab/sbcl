@@ -168,6 +168,10 @@ ifndef HAVE_LIBUNWIND
 RUST_PORTED_SRC += backtrace.c
 endif
 endif
+ifdef LISP_FEATURE_GENERATIONAL
+# sprof.c's x86-64 gencgc build: the sample store and SIGPROF handler.
+RUST_PORTED_SRC += sprof.c
+endif
 endif
 ifdef LISP_FEATURE_IMMOBILE_SPACE
 # coreparse.c's ELF/gengc build; the loader reads siginfo-free structures but

@@ -134,6 +134,15 @@ mod runtime;
 mod run_program;
 mod sc_offset;
 mod search;
+// sprof.c's x86-64 gencgc build: the signal handler's sample store and the
+// allocation profiler's frame walk.  Other platforms keep the C file.
+#[cfg(all(
+    lisp_feature_linux,
+    lisp_feature_x86_64,
+    lisp_feature_sb_thread,
+    lisp_feature_generational
+))]
+mod sprof;
 #[cfg(not(lisp_feature_darwin_jit))]
 mod stringspace;
 mod var_io;
