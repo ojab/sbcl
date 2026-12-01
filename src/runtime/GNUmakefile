@@ -160,6 +160,15 @@ endif
 
 ifdef LISP_FEATURE_LINUX
 ifdef LISP_FEATURE_X86_64
+ifdef LISP_FEATURE_SB_THREAD
+ifndef LISP_FEATURE_BACKTRACE_ON_SIGNAL
+ifndef HAVE_LIBUNWIND
+# backtrace.c's x86-64 frame-pointer walk.  The libunwind and
+# backtrace-on-signal builds keep the C file.
+RUST_PORTED_SRC += backtrace.c
+endif
+endif
+endif
 ifdef LISP_FEATURE_IMMOBILE_SPACE
 # coreparse.c's ELF/gengc build; the loader reads siginfo-free structures but
 # uses the x86-64 fixup formats and the ELF-embedded-core symbols.
@@ -267,7 +276,7 @@ $(RUST_OFFSETS_H): $(RUST_OFFSETS_TOOL)
 
 $(RUST_LIB): $(wildcard rs/Cargo.toml rs/.cargo/config.toml rs/src/*.rs) \
 		$(RUST_OFFSETS_H)
-	cd rs && cargo build $(RUST_CARGO_FLAGS)
+	cd rs && HAVE_LIBUNWIND="$(HAVE_LIBUNWIND)" cargo build $(RUST_CARGO_FLAGS)
 
 $(RUST_OBJ): $(RUST_LIB)
 	$(CC) -r -nostdlib $(RUST_WHOLE_ARCHIVE) $(RUST_LIB) \
@@ -283,7 +292,7 @@ RUST_LDB_OBJ = $(RUST_LDB_DIR)/$(RUST_PROFILE_DIR)/sbcl_rust_runtime.o
 
 $(RUST_LDB_LIB): $(wildcard rs/Cargo.toml rs/.cargo/config.toml rs/src/*.rs) \
 		$(RUST_OFFSETS_H)
-	cd rs && cargo build $(RUST_CARGO_FLAGS) --features ldb \
+	cd rs && HAVE_LIBUNWIND="$(HAVE_LIBUNWIND)" cargo build $(RUST_CARGO_FLAGS) --features ldb \
 		--target-dir $(patsubst rs/%,%,$(RUST_LDB_DIR))
 
 $(RUST_LDB_OBJ): $(RUST_LDB_LIB)

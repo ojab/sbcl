@@ -40,6 +40,7 @@
 #include "code.h"
 #include "genesis/closure.h"
 #include "genesis/cons.h"
+#include "genesis/compiled-debug-info.h"
 #include "genesis/defstruct-description.h"
 #include "genesis/vector.h"
 #include "genesis/gc-tables.h"
@@ -256,6 +257,12 @@ int main(void)
     OFFSET(thread_instance, _name);
     OFFSET(fdefn, fun);
     OFFSET(hash_table, uw_flags);
+    /* backtrace.c: the debug-info fields its name lookup walks, and the
+     * package name printed for a symbol. */
+    OFFSET(compiled_debug_info, name);
+    OFFSET(compiled_debug_info, contexts);
+    OFFSET(compiled_debug_info, fun_map);
+    OFFSET(package, _name);
     printf("#define RUST_TLS_FREE_INTERRUPT_CONTEXT_INDEX %d\n",
            FREE_INTERRUPT_CONTEXT_INDEX_tlsindex);
     printf("#define RUST_TLS_CURRENT_CATCH_BLOCK %d\n", CURRENT_CATCH_BLOCK_tlsindex);
@@ -401,7 +408,10 @@ int main(void)
     printf("#define RUST_TLS_GC_INHIBIT %d\n", GC_INHIBIT_tlsindex);
     printf("#define RUST_TLS_GC_PENDING %d\n", GC_PENDING_tlsindex);
     printf("#define RUST_TLS_STOP_FOR_GC_PENDING %d\n", STOP_FOR_GC_PENDING_tlsindex);
+    printf("#define RUST_TLS_INTERRUPTS_ENABLED %d\n", INTERRUPTS_ENABLED_tlsindex);
     printf("#define RUST_REAL_SIGSET_SIZE_BYTES %d\n", NSIG / 8);
+    /* backtrace.c's describe_thread_state prints the pending handler. */
+    OFFSET(interrupt_data, pending_handler);
 #endif
 
     /* save.c: the thread slots the saver clears, the sizes of the core

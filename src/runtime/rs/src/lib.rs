@@ -38,6 +38,16 @@ mod offsets {
     not(lisp_feature_tls_based_mv_return)
 ))]
 mod breakpoint;
+// backtrace.c's x86-64 frame-pointer walk; the other architectures' frame
+// layouts and the libunwind/backtrace-on-signal builds keep the C file.
+#[cfg(all(
+    lisp_feature_linux,
+    lisp_feature_x86_64,
+    lisp_feature_sb_thread,
+    not(lisp_feature_backtrace_on_signal),
+    not(lisp_feature_libunwind)
+))]
+mod backtrace;
 // dynbind.c's threaded variant; the single-threaded one stays in C.
 #[cfg(lisp_feature_sb_thread)]
 mod coalesce;

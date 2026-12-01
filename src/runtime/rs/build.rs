@@ -175,6 +175,12 @@ fn has_feature(text: &str, name: &str) -> bool {
 
 fn main() {
     println!("cargo:rerun-if-changed={}", HEADER);
+    // The C build picks its backtrace implementation with this make
+    // variable, which the runtime's cargo invocations pass through.
+    println!("cargo:rerun-if-env-changed=HAVE_LIBUNWIND");
+    if std::env::var_os("HAVE_LIBUNWIND").is_some_and(|v| !v.is_empty()) {
+        println!("cargo:rustc-cfg=lisp_feature_libunwind");
+    }
     let text = fs::read_to_string(HEADER).unwrap_or_else(|e| {
         panic!(
             "cannot read {} ({}); the SBCL genesis step must run \
@@ -267,8 +273,27 @@ fn main() {
         "PAGE_TABLE_CORE_ENTRY_TYPE_CODE",
         "LISP_LINKAGE_SPACE_CORE_ENTRY_TYPE_CODE",
         "STATIC_CONSTANTS_CORE_ENTRY_TYPE_CODE",
+        "PACKAGE_ID_NONE",
+        "PACKAGE_ID_KEYWORD",
+        "PACKAGE_ID_LISP",
+        "PACKAGE_ID_USER",
         "PACKAGE_ID_KERNEL",
         "PACKAGE_ID_SYS",
+        "PACKED_DEBUG_FUN_VARIABLES_BIT",
+        "PACKED_DEBUG_FUN_BLOCKS_BIT",
+        "PACKED_DEBUG_FUN_PREVIOUS_NAME",
+        "PACKED_DEBUG_FUN_TLF_NUMBER_BIT",
+        "PACKED_DEBUG_FUN_NON_MINIMAL_ARGUMENTS_BIT",
+        "PACKED_DEBUG_FUN_KEY_ARG_PACKAGED",
+        "PACKED_DEBUG_FUN_KEY_ARG_KEYWORD",
+        "PACKED_DEBUG_FUN_KEY_ARG_UNINTERNED",
+        "PACKED_DEBUG_FUN_RETURNS_BYTE_MASK",
+        "PACKED_DEBUG_FUN_RETURNS_BYTE_POSITION",
+        "PACKED_DEBUG_FUN_RETURNS_STANDARD",
+        "PACKED_DEBUG_FUN_RETURNS_FIXED",
+        "PACKED_DEBUG_FUN_RETURNS_SPECIFIED",
+        "PACKED_DEBUG_FUN_CLOSURE_SAVE_LOC_BIT",
+        "PACKED_DEBUG_FUN_BSP_SAVE_LOC_BIT",
         "HAVE_GC_STW_SIGNAL",
         "DSD_RAW_TYPE_MASK",
     ] {
