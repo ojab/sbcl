@@ -62,12 +62,11 @@
 
 struct timespec lisp_init_time;
 
-/* libpath and sbcl_runtime_home are defined in os-common.c: standalone ldb
- * links that file but not this one, and the Rust core search
- * (rs/src/runtime.rs) reads them as well, so they have to be somewhere
- * both can see. */
-extern char libpath[];
-extern char *sbcl_runtime_home;
+/* Where the runtime found itself, and the contrib directory's place relative
+ * to it.  A Rust build defines these in rs/src/os_common.rs, because this file
+ * is not compiled there. */
+static char libpath[] = "../lib/sbcl";
+char *sbcl_runtime_home;
 char *sbcl_runtime;
 
 

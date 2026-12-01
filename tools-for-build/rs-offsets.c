@@ -26,12 +26,14 @@
  */
 
 
+#define _GNU_SOURCE
 #include <limits.h> /* PATH_MAX */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <signal.h>
-#include <sys/mman.h> /* MADV_GUARD_INSTALL, where the kernel has it */
+#include <sys/mman.h>
+#include <elf.h> /* MADV_GUARD_INSTALL, where the kernel has it */
 
 #include "genesis/sbcl.h"
 #include "genesis/brothertree.h"
@@ -55,6 +57,8 @@
 #include "genesis/tagnames.h"
 #include "lispregs.h"
 #include "os.h"
+#include "linux-os.h"
+#include "elfcore-arch.h"
 #include "gc.h"
 #include "thread.h"
 #include "core.h"
@@ -163,6 +167,35 @@ int main(void)
     printf("#define RUST_SIZEOF_thread %lu\n", (unsigned long)sizeof(struct thread));
     /* runtime.c: the startup driver returns one struct and stores another. */
     printf("#define RUST_SIZEOF_INITFUNCTIONS %lu\n", (unsigned long)sizeof(struct initfunctions));
+    /* os-common.c: the semaphore type, and where a signal context keeps the
+     * program counter - asked of the same macro the runtime uses, so that
+     * this does not have to name the field. */
+    printf("#define RUST_SIZEOF_sem_t %lu\n", (unsigned long)sizeof(os_sem_t));
+    /* os-common.c's ELF core writer: the sizes and ABI constants that decide
+     * what goes on disk, taken from the system's own elf.h. */
+    printf("#define RUST_SIZEOF_ELF64_EHDR %lu\n", (unsigned long)sizeof(Elf64_Ehdr));
+    printf("#define RUST_SIZEOF_ELF64_SHDR %lu\n", (unsigned long)sizeof(Elf64_Shdr));
+    printf("#define RUST_SIZEOF_ELF64_SYM %lu\n", (unsigned long)sizeof(Elf64_Sym));
+    printf("#define RUST_SIZEOF_ELF64_RELA %lu\n", (unsigned long)sizeof(Elf64_Rela));
+    printf("#define RUST_ELF_MACHINE %d\n", ELF_MACHINE);
+    printf("#define RUST_OUR_RELOC_KIND %d\n", OUR_RELOC_KIND);
+    printf("#define RUST_CORE_ALIGNMENT %d\n", CORE_ALIGNMENT);
+    printf("#define RUST_ELF_ST_INFO_GLOBAL_NOTYPE %d\n",
+           ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE));
+    printf("#define RUST_SHN_UNDEF %d\n", SHN_UNDEF);
+    printf("#define RUST_SHT_PROGBITS %d\n", SHT_PROGBITS);
+    printf("#define RUST_SHT_SYMTAB %d\n", SHT_SYMTAB);
+    printf("#define RUST_SHT_STRTAB %d\n", SHT_STRTAB);
+    printf("#define RUST_SHT_RELA %d\n", SHT_RELA);
+    printf("#define RUST_SHF_WRITE %d\n", SHF_WRITE);
+    printf("#define RUST_SHF_ALLOC %d\n", SHF_ALLOC);
+    printf("#define RUST_SHF_GNU_RETAIN %d\n", SHF_GNU_RETAIN);
+    printf("#define RUST_ET_REL %d\n", ET_REL);
+    printf("#define RUST_EV_CURRENT %d\n", EV_CURRENT);
+    printf("#define RUST_ELFCLASS64 %d\n", ELFCLASS64);
+    printf("#define RUST_ELFDATA2LSB %d\n", ELFDATA2LSB);
+    printf("#define RUST_OFFSET_os_context_pc %lu\n",
+           (unsigned long)((char*)&OS_CONTEXT_PC(((os_context_t*)0)) - (char*)0));
     printf("#define RUST_SIZEOF_TIMESPEC %lu\n", (unsigned long)sizeof(struct timespec));
     OFFSET(thread, prev);
     printf("#define RUST_SIZEOF_CRASH_PREAMBLE %zu\n", sizeof(struct crash_preamble));

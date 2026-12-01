@@ -31,6 +31,7 @@ mod offsets {
 #[cfg(lisp_feature_sb_thread)]
 mod coalesce;
 mod dynbind;
+mod elfcore;
 // funcall.c's non-threaded, non-x86-64 variant (its callback trampoline
 // needs the static symbol linkage machinery) stays in C.
 mod crash_dump;

@@ -36,22 +36,6 @@
 #include "gc.h" // for find_page_index
 #endif
 
-/* The portable half of this file is provided by the Rust runtime
- * (rs/src/os_common.rs) on non-Windows builds: the sizes and flags below,
- * sb_query_os_page_size, the managed-address predicates, the allocation
- * helpers, copied_string, and the errno accessors.  Everything else -
- * semaphores, dlopen, core mapping, the signal-context accessors, guard
- * pages, the ELF core writer - stays here. */
-
-/* Where the runtime found itself, and the contrib directory's place
- * relative to it.  initialize_lisp (runtime.c) sets the former and uses
- * the latter; the core search reads both.  They live here because
- * standalone ldb links os-common.o but not runtime.o. */
-char libpath[] = "../lib/sbcl";
-char *sbcl_runtime_home;
-
-#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
-
 /*
  * historically, this used sysconf to select the runtime page size
  * per recent changes on other arches and discussion on sbcl-devel,
@@ -98,8 +82,6 @@ char enable_tls_indirection_preinit = 1;
 #else
 char enable_tls_indirection_preinit = 0;
 #endif
-
-#endif /* !SBCL_RUST_RUNTIME || WIN32 */
 
 /* Except for os_zero, these routines are only called by Lisp code.
  * These routines may also be replaced by os-dependent versions
@@ -167,7 +149,6 @@ os_deallocate(os_vm_address_t addr, os_vm_size_t len)
 }
 #endif
 
-#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 int
 os_get_errno(void)
 {
@@ -179,7 +160,6 @@ os_set_errno(int new_errno)
 {
     errno = new_errno;
 }
-#endif
 
 #if defined LISP_FEATURE_SB_THREAD && defined LISP_FEATURE_UNIX && !defined USE_DARWIN_GCD_SEMAPHORES && !defined CANNOT_USE_POSIX_SEM_T
 void
@@ -276,7 +256,6 @@ void os_unlink_runtime()
 {
 }
 
-#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 bool gc_managed_heap_space_p(lispobj addr)
 {
     if ((READ_ONLY_SPACE_START <= addr && addr < READ_ONLY_SPACE_END)
@@ -304,7 +283,6 @@ bool gc_managed_heap_space_p(lispobj addr)
         return 1;
     return 0;
 }
-#endif /* !SBCL_RUST_RUNTIME || WIN32 */
 
 #ifndef LISP_FEATURE_WIN32
 
@@ -415,7 +393,6 @@ void* load_core_bytes_jit(int fd, os_vm_offset_t offset, os_vm_address_t addr, o
 
 #endif
 
-#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 bool is_in_stack_space(lispobj ptr)
 {
     struct thread *th;
@@ -445,8 +422,6 @@ bool gc_managed_addr_p(lispobj addr)
     return 0;
 }
 
-#endif /* !SBCL_RUST_RUNTIME || WIN32 */
-
 uword_t os_context_pc(os_context_t* context) {
     return OS_CONTEXT_PC(context);
 }
@@ -457,40 +432,6 @@ os_context_register_t* os_context_pc_addr(os_context_t* context) {
     return (os_context_register_t*)&(OS_CONTEXT_PC(context));
 }
 
-/* The Rust runtime prints through the C library's stdout rather than
- * opening the descriptor itself, so that its output is buffered and
- * ordered with whatever the C code prints.  (In os-common.c, not
- * runtime.c, because standalone ldb links this file but not that one.) */
-FILE *sb_stdout(void) { return stdout; }
-
-/* get_sb_vm_thread() is a static inline in thread.h that reads a
- * compiler- and target-specific TLS slot (__thread, pthread_getspecific
- * or a Windows TLS slot), so the Rust parts of the runtime cannot reach
- * it directly.  This is the externally visible form.  It lives here,
- * rather than in thread.c, because standalone ldb links this file but not
- * thread.c, and ldb needs it too (to inspect a target thread's
- * registers); globals.c, its former home, is no longer compiled when the
- * Rust runtime is enabled. */
-struct thread *sb_current_thread(void)
-{
-    return get_sb_vm_thread();
-}
-
-/* monitor.c's `gc_and_save` has to point the runtime at the thread it is
- * about to save; the Rust monitor calls this rather than naming current_thread,
- * which is __thread. */
-void sb_assign_current_thread(struct thread *thread) { current_thread = thread; }
-
-
-/* Purify's progress messages go to stderr, which the Rust code cannot
- * reach for the same reason it cannot reach stdout. */
-FILE *sb_stderr(void) { return stderr; }
-
-/* print_to_iochan's "More?" prompt reads from stdin; the Rust printer needs
- * the same stream, and cannot name it either. */
-FILE *sb_stdin(void) { return stdin; }
-
-#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 void *checked_malloc(size_t size)
 {
     void* result = malloc(size);
@@ -506,8 +447,6 @@ char *copied_string(char *string)
 {
     return strcpy(checked_malloc(1+strlen(string)), string);
 }
-
-#endif /* !SBCL_RUST_RUNTIME || WIN32 */
 
 lispobj* duplicate_codeblob_offheap(lispobj code)
 {
@@ -570,7 +509,6 @@ os_protect(os_vm_address_t address, os_vm_size_t length, os_vm_prot_t prot)
  * See https://github.com/torvalds/linux/commit/662df3e5c376
  */
 
-#if !defined(SBCL_RUST_RUNTIME) || defined(LISP_FEATURE_WIN32)
 static inline void
 protect_guard_page(void *page, int protect_p, os_vm_prot_t flags, size_t size) {
 #ifdef MADV_GUARD_INSTALL
@@ -641,7 +579,6 @@ DEF_PROTECT_PAGE(alien_stack_guard_page,
 DEF_PROTECT_PAGE(alien_stack_return_guard_page,
                  ALIEN_STACK_RETURN_GUARD_PAGE,
                  OS_VM_PROT_NONE)
-#endif /* !SBCL_RUST_RUNTIME || WIN32 */
 
 #ifdef TRACE_MMAP_SYSCALLS
 FILE* mmgr_debug_logfile;

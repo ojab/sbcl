@@ -90,7 +90,7 @@ fn specialized_vector_widetag_p(widetag: u32) -> bool {
 
 
 /// find_page_index(): the index of the page holding ADDR, or -1 (gc.h).
-fn find_page_index(addr: *const u8) -> i32 {
+pub(crate) fn find_page_index(addr: *const u8) -> i32 {
     // SAFETY: plain globals.
     unsafe {
         let addr = addr as usize;

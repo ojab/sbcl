@@ -78,10 +78,6 @@ unsafe extern "C" {
     #[cfg(lisp_feature_darwin_jit)]
     static STATIC_CODE_SPACE_END: usize;
     static all_threads: *mut c_void;
-    // os_protect stays in C: it holds the software-card-marks assertion,
-    // which needs gc.h's find_page_index (a static inline), and it goes
-    // through sys_mmap.inc's sbcl_mprotect.
-    fn os_protect(address: *mut c_void, length: usize, prot: c_int);
 }
 
 /// sb_query_os_page_size(): ask the OS what its page size is.  Called once
@@ -611,3 +607,449 @@ mod tests {
         assert_eq!(sanitizer, crate::offsets::ADDRESS_SANITIZER as core::ffi::c_char);
     }
 }
+
+// ------------------------------------------------------------------
+// The rest of os-common.c that is C only for want of a declaration: the
+// stdio streams, one dlsym, the semaphore wrappers and the program counter of
+// a signal context.  The offset of the latter, and sizeof(sem_t), are what the
+// compiler reports (rs-offsets.c); nothing here states a layout.
+
+unsafe extern "C" {
+    static mut stdin: *mut libc::FILE;
+    static mut stdout: *mut libc::FILE;
+    static mut stderr: *mut libc::FILE;
+    fn dlsym(handle: *mut c_void, name: *const core::ffi::c_char) -> *mut c_void;
+    fn sem_init(sem: *mut c_void, pshared: c_int, value: c_uint) -> c_int;
+    fn sem_wait(sem: *mut c_void) -> c_int;
+    fn sem_post(sem: *mut c_void) -> c_int;
+    fn sem_destroy(sem: *mut c_void) -> c_int;
+    fn strerror(errnum: c_int) -> *const core::ffi::c_char;
+}
+
+/// `sb_stdout`: the C library's stream, so that the Rust output is buffered and
+/// ordered with whatever the C code prints.
+///
+/// # Safety
+///
+/// The C library's streams are always present.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sb_stdout() -> *mut libc::FILE {
+    // SAFETY: per the contract.
+    unsafe { stdout }
+}
+
+/// `sb_stderr`.
+///
+/// # Safety
+///
+/// As for sb_stdout.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sb_stderr() -> *mut libc::FILE {
+    // SAFETY: per the contract.
+    unsafe { stderr }
+}
+
+/// `sb_stdin`.
+///
+/// # Safety
+///
+/// As for sb_stdout.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sb_stdin() -> *mut libc::FILE {
+    // SAFETY: per the contract.
+    unsafe { stdin }
+}
+
+/// `os_dlsym_default`: a symbol from the process's own namespace.
+///
+/// # Safety
+///
+/// NAME must be a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_dlsym_default(name: *mut core::ffi::c_char) -> *mut c_void {
+    debug_assert!(!name.is_null(), "name must be non-null");
+    // SAFETY: per the contract; an empty handle means the process itself.
+    unsafe { dlsym(core::ptr::null_mut(), name) }
+}
+
+/// `os_unlink_runtime`: nothing to do, and the C said so too.
+///
+/// # Safety
+///
+/// No preconditions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_unlink_runtime() {}
+
+/// The C's way of reporting a failed C library call: the message errno gives.
+fn lose_errno(what: &'static [u8]) -> ! {
+    let errnum = crate::support::errno();
+    // SAFETY: strerror returns a NUL-terminated string for any int.
+    let message = unsafe { strerror(errnum) };
+    crate::support::lose_str(what, message)
+}
+
+/// `os_sem_init`: a process-private semaphore, or a report of why not.
+///
+/// # Safety
+///
+/// SEM must point at storage for a semaphore.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_sem_init(sem: *mut c_void, value: c_uint) {
+    debug_assert!(!sem.is_null(), "sem must be non-null");
+    // SAFETY: per the contract.
+    unsafe {
+        if sem_init(sem, 0, value) == -1 {
+            lose_errno(b"os_sem_init(%p, %u): %s\n\0");
+        }
+    }
+}
+
+/// `os_sem_wait`, retrying on EINTR as the C does.
+///
+/// # Safety
+///
+/// SEM must be an initialized semaphore.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_sem_wait(sem: *mut c_void) {
+    debug_assert!(!sem.is_null(), "sem must be non-null");
+    // SAFETY: per the contract.
+    unsafe {
+        while sem_wait(sem) == -1 {
+            // EINTR is the only reason to try again.
+            if crate::support::errno() != 4 {
+                lose_errno(b"os_sem_wait(%p): %s\n\0");
+            }
+        }
+    }
+}
+
+/// `os_sem_post`.
+///
+/// # Safety
+///
+/// SEM must be an initialized semaphore.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_sem_post(sem: *mut c_void) {
+    debug_assert!(!sem.is_null(), "sem must be non-null");
+    // SAFETY: per the contract.
+    unsafe {
+        if sem_post(sem) == -1 {
+            lose_errno(b"os_sem_post(%p): %s\n\0");
+        }
+    }
+}
+
+/// `os_sem_destroy`.
+///
+/// # Safety
+///
+/// SEM must be an initialized semaphore nobody else holds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_sem_destroy(sem: *mut c_void) {
+    debug_assert!(!sem.is_null(), "sem must be non-null");
+    // SAFETY: per the contract.
+    unsafe {
+        if sem_destroy(sem) == -1 {
+            lose_errno(b"os_sem_destroy(%p): %s\n\0");
+        }
+    }
+}
+
+/// `os_context_pc`: where a signal context keeps the program counter.
+///
+/// # Safety
+///
+/// CONTEXT must be a live signal context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_context_pc(context: *mut c_void) -> usize {
+    debug_assert!(!context.is_null(), "context must be non-null");
+    // SAFETY: per the contract; the offset comes from OS_CONTEXT_PC itself.
+    unsafe {
+        core::ptr::read_unaligned(
+            (context as *const u8).add(crate::offsets::OFFSET_OS_CONTEXT_PC) as *const usize,
+        )
+    }
+}
+
+/// `set_os_context_pc`.
+///
+/// # Safety
+///
+/// As for os_context_pc.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn set_os_context_pc(context: *mut c_void, pc: usize) {
+    debug_assert!(!context.is_null(), "context must be non-null");
+    // SAFETY: per the contract.
+    unsafe {
+        core::ptr::write_unaligned(
+            (context as *mut u8).add(crate::offsets::OFFSET_OS_CONTEXT_PC) as *mut usize,
+            pc,
+        )
+    }
+}
+
+/// `os_context_pc_addr`: the address of that word, for code that writes
+/// through it.
+///
+/// # Safety
+///
+/// As for os_context_pc.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_context_pc_addr(context: *mut c_void) -> *mut usize {
+    debug_assert!(!context.is_null(), "context must be non-null");
+    // SAFETY: per the contract.
+    unsafe { (context as *mut u8).add(crate::offsets::OFFSET_OS_CONTEXT_PC) as *mut usize }
+}
+
+// ------------------------------------------------------------------
+// Allocation, protection and the codeblob copy.
+
+
+/// `os_allocate`: anonymous memory, from the system call rather than the C
+/// library, whose mmap may be interposed (and may take a lock).
+///
+/// # Safety
+///
+/// No preconditions; the caller owns what comes back and frees it with
+/// os_deallocate.
+// The unit tests bring their own bump allocator (support::test_stubs):
+// hopscotch's table frees nothing by design, so a real allocator would make
+// the test look like a leak, and the allocation is not what it tests.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_allocate(len: usize) -> *mut c_void {
+    // SAFETY: mmap takes six words; a null address and offset ask for
+    // whatever the kernel chooses, and MAP_ANONYMOUS needs no descriptor.
+    let answer = unsafe {
+        libc::syscall(
+            libc::SYS_mmap,
+            core::ptr::null_mut::<c_void>(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1 as c_int,
+            0 as libc::off_t,
+        )
+    } as *mut c_void;
+    if answer as isize == -1 {
+        // MAP_FAILED; the C returned zero here.
+        return core::ptr::null_mut();
+    }
+    answer
+}
+
+/// `os_deallocate`.
+///
+/// # Safety
+///
+/// ADDR and LEN must describe a mapping from os_allocate.
+// As for os_allocate: the unit tests bring their own.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_deallocate(addr: *mut c_void, len: usize) {
+    // SAFETY: per the contract; munmap wants two words.
+    unsafe {
+        libc::syscall(libc::SYS_munmap, addr, len);
+    }
+}
+
+/// `os_protect`: change a mapping's protection, refusing to do so for the
+/// dynamic space, whose pages the garbage collector protects itself.
+///
+/// # Safety
+///
+/// ADDRESS and LENGTH must name a mapping this process owns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_protect(address: *mut c_void, length: usize, prot: c_int) {
+    // SAFETY: per the contract.
+    unsafe {
+        #[cfg(lisp_feature_soft_card_marks)]
+        {
+            // The C's assertion, including its guard against a core still
+            // being parsed (DYNAMIC_SPACE_START is not set yet).
+            if DYNAMIC_SPACE_START != 0 && crate::coalesce::find_page_index(address as *const u8) >= 0 {
+                crate::support::lose(b"unexpected call to os_protect with software card marks\n\0");
+            }
+        }
+        if libc::mprotect(address, length, prot) < 0 {
+            let errnum = crate::support::errno();
+            #[cfg(target_os = "linux")]
+            if errnum == libc::ENOMEM {
+                crate::support::lose(
+                    b"An mprotect call failed with ENOMEM. This probably means that the maximum amount\n\
+                      of separate memory mappings was exceeded. To increase the limit, raise\n\
+                      /proc/sys/vm/max_map_count, or build SBCL with a larger GENCGC-PAGE-BYTES.\n\0",
+                );
+            }
+            // SAFETY: the C library's stderr is always there.
+            libc::fprintf(
+                sb_stderr(),
+                c"mprotect(%p,%lx,%d) error %d\n".as_ptr(),
+                address,
+                length as libc::c_ulong,
+                prot,
+                errnum,
+            );
+            crate::support::lose(b"mprotect failed\n\0");
+        }
+    }
+}
+
+/// `duplicate_codeblob_offheap`: a copy of CODE outside the heap, on a word
+/// boundary but never on a double-word one, so that a heap scan cannot
+/// mistake the copy for the object it came from.
+///
+/// # Safety
+///
+/// CODE must be a code object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn duplicate_codeblob_offheap(code: Lispobj) -> *mut Lispobj {
+    debug_assert!(
+        code & 15 == crate::genesis::OTHER_POINTER_LOWTAG as Lispobj,
+        "code must be a pointer"
+    );
+    // SAFETY: per the contract.
+    unsafe {
+        let body = (code - crate::genesis::OTHER_POINTER_LOWTAG as Lispobj) as *mut Lispobj;
+        let header: Lispobj = core::ptr::read_unaligned(body as *const Lispobj);
+        let nwords = crate::print::code_total_nwords(header);
+        let mem = checked_malloc((nwords + 1) * core::mem::size_of::<Lispobj>()) as *mut Lispobj;
+        if (mem as usize) & 7 != 0 {
+            crate::support::lose(b"this is unexpected\n\0");
+        }
+        // One word in, unless that would be double-word aligned, so that the
+        // copy's lowtag word is never a plausible object header.
+        let copy = (mem as *mut u8).add((mem as usize) & core::mem::size_of::<Lispobj>());
+        core::ptr::copy_nonoverlapping(body as *const u8, copy, nwords * core::mem::size_of::<Lispobj>());
+        mem
+    }
+}
+
+/// `os_link_runtime`: resolve the foreign symbols the image needs, from the
+/// words the system linker filled in where there is a prelinked table, and by
+/// looking names up otherwise.
+///
+/// # Safety
+///
+/// VECTOR must be the linkage-info vector, and COUNT how many of its entries
+/// to resolve when there is no prelinked table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn os_link_runtime(vector: Lispobj, count: Lispobj) {
+    // SAFETY: per the contract.
+    unsafe {
+        let data = crate::support::native_pointer(vector)
+            .add(crate::offsets::OFFSET_VECTOR__DATA) as *const Lispobj;
+        let mut name_index = 2;
+        let mut linkage_index = 0;
+        let table = get_alien_linkage_table_initializer();
+        if !table.is_null() {
+            // Every entry in the linkage vector counts as pre-linked.
+            let mut n = crate::support::fixnum_value(core::ptr::read_unaligned(data)) as c_int;
+            alien_linkage_table_n_prelinked = n;
+            while n != 0 {
+                n -= 1;
+                let name = core::ptr::read_unaligned(data.add(name_index));
+                debug_assert_eq!(
+                    crate::support::fixnum_value(core::ptr::read_unaligned(data.add(1 + name_index)))
+                        as c_int,
+                    linkage_index,
+                    "linkage entries are numbered in order"
+                );
+                let is_data = listp(name);
+                let symbol_name = if is_data {
+                    core::ptr::read_unaligned(crate::support::native_pointer(name) as *const Lispobj)
+                } else {
+                    name
+                };
+                debug_assert!(simple_base_string_p(symbol_name), "linkage names are base strings");
+                // SAFETY: the initializer has one word per entry.
+                arch_write_linkage_table_entry(
+                    linkage_index,
+                    core::ptr::read_unaligned(table.add(linkage_index as usize)) as *mut c_void,
+                    is_data,
+                );
+                linkage_index += 1;
+                name_index += 2;
+            }
+        } else {
+            // No prelinked table: look up exactly COUNT names.
+            let mut n = count as c_int;
+            alien_linkage_table_n_prelinked = n;
+            while n != 0 {
+                n -= 1;
+                let item = core::ptr::read_unaligned(data.add(name_index));
+                let is_data = listp(item);
+                let symbol_name = if is_data {
+                    core::ptr::read_unaligned(crate::support::native_pointer(item) as *const Lispobj)
+                } else {
+                    item
+                };
+                let namechars = crate::support::native_pointer(symbol_name)
+                    .add(crate::offsets::OFFSET_VECTOR__DATA) as *mut core::ffi::c_char;
+                let result = os_dlsym_default(namechars);
+                if result.is_null() {
+                    // The C warns and leaves the entry unwritten, so that a
+                    // missing symbol is reported when it is first called.
+                    // SAFETY: stderr is always available, and the format
+                    // matches the arguments.
+                    libc::fprintf(
+                        sb_stderr(),
+                        c"Missing required foreign symbol '%s'\n".as_ptr(),
+                        namechars,
+                    );
+                } else {
+                    // SAFETY: per the C's own contract.
+                    arch_write_linkage_table_entry(linkage_index, result, is_data);
+                }
+                linkage_index += 1;
+                name_index += 2;
+            }
+        }
+    }
+}
+
+/// `listp()`: a cons, or NIL.  The mask is the full lowtag one (15), so that
+/// an other-pointer (15) is not mistaken for a list pointer (7).
+fn listp(obj: Lispobj) -> bool {
+    obj & 15 == crate::genesis::LIST_POINTER_LOWTAG as Lispobj
+}
+
+/// `simple_base_string_p()`: a simple-base-string, whose bytes follow the
+/// vector's header.
+///
+/// # Safety
+///
+/// OBJ must be a pointer to an object.
+unsafe fn simple_base_string_p(obj: Lispobj) -> bool {
+    // SAFETY: per the contract.
+    unsafe {
+        let header: Lispobj = core::ptr::read_unaligned(crate::support::native_pointer(obj) as *const Lispobj);
+        crate::support::header_widetag(header) as u32 == crate::genesis::SIMPLE_BASE_STRING_WIDETAG
+    }
+}
+
+unsafe extern "C" {
+    /// The words a linker resolved for the alien linkage table, or null when
+    /// this build has none (rs-offsets' off_gc case).
+    fn get_alien_linkage_table_initializer() -> *const usize;
+    /// Write one entry of the alien linkage table.
+    fn arch_write_linkage_table_entry(index: c_int, value: *mut c_void, is_data: bool);
+}
+
+/// `libpath`: the contrib directory's place relative to the runtime's home.
+///
+/// The C build defines this in os-common.c along with the rest of the file's
+/// globals; with the file ported, it is here.  C reads it through an
+/// `extern char libpath[]`, so the name and the array shape matter.
+#[unsafe(no_mangle)]
+pub static mut libpath: [u8; 12] = *b"../lib/sbcl\0";
+
+/// `sbcl_runtime_home`: where the runtime found itself.  initialize_lisp sets
+/// it, and the core search reads it.
+#[unsafe(no_mangle)]
+pub static mut sbcl_runtime_home: *mut core::ffi::c_char = core::ptr::null_mut();
+
+/// How many of the alien linkage table's entries came pre-linked; save.c
+/// records it in the core.
+#[unsafe(no_mangle)]
+pub static mut alien_linkage_table_n_prelinked: c_int = 0;

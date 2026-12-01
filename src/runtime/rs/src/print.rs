@@ -866,7 +866,7 @@ unsafe fn linkage_entry(index: u32) -> Lispobj {
 }
 
 /// `code_total_nwords()`: the object's size in words, from its header.
-fn code_total_nwords(header: Lispobj) -> usize {
+pub(crate) fn code_total_nwords(header: Lispobj) -> usize {
     if cfg!(target_pointer_width = "64") {
         header >> 32
     } else {

@@ -152,9 +152,21 @@ RUST_PORTED_SRC += runtime.c
 RUST_PORTED_SRC += time.c
 # run-program.c is unix-only; win32 uses mswin functions instead.
 RUST_PORTED_SRC += run-program.c
+# os-common.c is fully ported; the two thread-local accessors that stable Rust
+# cannot name live in rust-shims.c, which only a Rust build compiles.
+RUST_PORTED_SRC += os-common.c
 endif
+
+# C that only a Rust build needs: the few things Rust cannot express, whose C
+# homes are otherwise ported and no longer compiled.  Not part of the C build,
+# where the originals still define them.
+RUST_ONLY_SRC = rust-shims.c
+
 ifeq ($(USE_RUST_RUNTIME),yes)
 C_SRC := $(filter-out $(RUST_PORTED_SRC),$(C_SRC))
+ifndef LISP_FEATURE_WIN32
+C_SRC += $(RUST_ONLY_SRC)
+endif
 RUST_OBJS = $(RUST_OBJ)
 # wrap.c keeps its win32 half in C and compiles out the parts that
 # Rust provides; the flag is not set on win32, where Rust's wrap

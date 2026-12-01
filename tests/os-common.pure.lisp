@@ -72,9 +72,9 @@
 ;;;; reservation the OS gave the thread.
 
 (defun current-thread-address ()
-  (sb-sys:sap-int
-   (sb-alien:alien-funcall
-    (sb-alien:extern-alien "sb_current_thread" (function system-area-pointer)))))
+  ;; The thread's own sap, which every build has: sb_current_thread is a
+  ;; Rust-build accessor, because current_thread is __thread.
+  (sb-sys:sap-int (sb-thread::current-thread-sap)))
 
 (defmacro define-guard-page-function (lisp-name c-name)
   `(defun ,lisp-name (protect-p thread)
