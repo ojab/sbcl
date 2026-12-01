@@ -80,6 +80,13 @@ mod parse;
 // per-widetag printers stay in C.
 mod print;
 mod regnames;
+// coreparse.c's gencgc/ELF build; the other platforms keep the C file.
+#[cfg(all(
+    lisp_feature_linux,
+    lisp_feature_x86_64,
+    lisp_feature_immobile_space
+))]
+mod coreparse;
 // save.c's gencgc build; a cheneygc build and win32 keep the C file.
 #[cfg(all(lisp_feature_generational, not(lisp_feature_win32)))]
 mod save;

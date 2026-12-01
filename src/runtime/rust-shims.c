@@ -2,14 +2,16 @@
  * C that only a Rust runtime needs.
  *
  * The files these came from are otherwise fully ported and no longer compiled
- * when USE_RUST_RUNTIME=yes, but these two reach a compiler- and
- * target-specific thread-local that stable Rust cannot name at all:
- * current_thread is `__thread` (or a Windows TLS slot, or a pthread key), and
- * an extern declaration of it from Rust fails to link with a TLS reference
- * mismatch.  Everything else that used to live beside them is in Rust.
+ * when USE_RUST_RUNTIME=yes, but three things cannot be written in stable
+ * Rust: current_thread is `__thread` (or a Windows TLS slot, or a pthread
+ * key), and an extern declaration of it from Rust fails to link with a TLS
+ * reference mismatch; the ELF-embedded core's symbols are weak, which Rust
+ * can only declare on unstable; and the build id is a generated string
+ * literal included into an array initializer.  Everything else that used to
+ * live beside them is in Rust.
  *
  * This file is not part of the C build: the originals still provide these
- * functions there.
+ * definitions there.
  */
 
 #include "genesis/sbcl.h"
@@ -25,3 +27,21 @@ void sb_assign_current_thread(struct thread *thread)
 {
     current_thread = thread;
 }
+
+/* The build id: coreparse.c includes the generated literal.  A Rust build's
+ * core reader is handed the same array. */
+unsigned char build_id[] =
+#include "../../output/build-id.inc"
+;
+
+/* An executable with an ELF-embedded core defines these; a normal runtime
+ * does not, and a weak declaration makes their addresses 0 there, which is
+ * exactly what the C's checks test. */
+extern __attribute__((weak)) lispobj
+    lisp_code_start, lisp_jit_code, lisp_code_end, alien_linkage_values;
+
+int sb_lisp_code_in_elf(void) { return &lisp_code_start != 0; }
+lispobj *sb_alien_linkage_values(void) { return &alien_linkage_values; }
+lispobj *sb_lisp_code_start(void) { return &lisp_code_start; }
+lispobj *sb_lisp_jit_code(void) { return &lisp_jit_code; }
+lispobj *sb_lisp_code_end(void) { return &lisp_code_end; }

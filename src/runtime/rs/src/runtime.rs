@@ -40,10 +40,10 @@ pub struct CmdlineOptions {
 /// still want to override.
 #[repr(C)]
 pub struct MemSizeOptions {
-    dynamic_space_size: usize,
-    thread_control_stack_size: usize,
-    thread_tls_bytes: usize,
-    present_in_core: c_int,
+    pub dynamic_space_size: usize,
+    pub thread_control_stack_size: usize,
+    pub thread_tls_bytes: usize,
+    pub present_in_core: c_int,
 }
 
 /// Must match `struct lisp_startup_options` in globals.h.  The C runtime used
@@ -1265,7 +1265,7 @@ unsafe extern "C" {
     fn tzset();
     fn enable_lossage_handler();
     static mut undefined_alien_address: *mut c_void;
-    static os_reported_page_size: usize;
+    static os_reported_page_size: c_int;
     fn os_link_runtime(vector: crate::support::Lispobj, count: crate::support::Lispobj);
     fn write_protect_immobile_space();
     #[cfg(lisp_feature_sb_safepoint)]
@@ -1477,7 +1477,7 @@ pub unsafe extern "C" fn initialize_lisp(
             0,
             MOVABLE | IS_GUARD_PAGE,
             core::ptr::null_mut(),
-            os_reported_page_size,
+            os_reported_page_size as usize,
         )
         .cast();
         if undefined_alien_address.is_null() {

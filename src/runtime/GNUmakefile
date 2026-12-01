@@ -158,6 +158,16 @@ endif
 endif
 endif
 
+ifdef LISP_FEATURE_LINUX
+ifdef LISP_FEATURE_X86_64
+ifdef LISP_FEATURE_IMMOBILE_SPACE
+# coreparse.c's ELF/gengc build; the loader reads siginfo-free structures but
+# uses the x86-64 fixup formats and the ELF-embedded-core symbols.
+RUST_PORTED_SRC += coreparse.c
+endif
+endif
+endif
+
 ifdef LISP_FEATURE_GENERATIONAL
 ifndef LISP_FEATURE_WIN32
 # save.c's gencgc build: it walks the page table and generation counters.

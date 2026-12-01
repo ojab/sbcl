@@ -436,6 +436,26 @@ int main(void)
     }
 #endif
 
+    /* coreparse.c: the object fields the loader's relocator reads and
+     * writes, the page/generation slots it initializes, and the two
+     * static symbols whose slots hold the TLS map and the linkage names. */
+    OFFSET(symbol, hash);
+    OFFSET(code, fixups);
+    OFFSET(code, debug_info);
+    OFFSET(simple_fun, self);
+    OFFSET(simple_fun, insts);
+    OFFSET(page, scan_start_offset_);
+    OFFSET(generation, gc_trigger);
+    OFFSET(generation, num_gc);
+    OFFSET(generation, cum_sum_bytes_allocated);
+    OFFSET(generation, bytes_consed_between_gc);
+    OFFSET(generation, number_of_gcs_before_promotion);
+    OFFSET(generation, minimum_age_before_gc);
+    printf("#define RUST_TLS_SYMBOL_MAP_OFFSET %lu\n",
+           (unsigned long)((lispobj)TLS_SYMBOL_MAP - LOWTAG_MASK - STATIC_SPACE_START));
+    printf("#define RUST_LINKAGE_NAME_MAP_OFFSET %lu\n",
+           (unsigned long)((lispobj)LINKAGE_NAME_MAP - LOWTAG_MASK - STATIC_SPACE_START));
+
 #if defined LISP_FEATURE_LINUX && defined LISP_FEATURE_X86_64
     /* x86-64-linux-os.c: the signal context's register file, FP area and
      * signal mask, the register numbers, and the fault address's place in

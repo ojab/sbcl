@@ -225,6 +225,7 @@ fn main() {
         "READ_ONLY_CORE_SPACE_ID",
         "STATIC_CORE_SPACE_ID",
         "GC_STRATEGY_ID",
+        "GENCGC_PAGE_SHIFT",
         "PERMGEN_CORE_SPACE_ID",
         "DYNAMIC_CORE_SPACE_ID",
         "IMMOBILE_TEXT_CORE_SPACE_ID",
@@ -252,6 +253,13 @@ fn main() {
         "VALUE_CELL_WIDETAG",
         "WEAK_POINTER_WIDETAG",
         "DSD_INDEX_SHIFT",
+        "OTHER_IMMEDIATE_0_LOWTAG",
+        "SIMPLE_ARRAY_UNSIGNED_BYTE_64_WIDETAG",
+        "COMPLEX_BIT_VECTOR_WIDETAG",
+        "COMPLEX_VECTOR_WIDETAG",
+        "COMPLEX_ARRAY_WIDETAG",
+        "flag_VectorWeak",
+        "flag_VectorHashing",
         "END_CORE_ENTRY_TYPE_CODE",
         "BUILD_ID_CORE_ENTRY_TYPE_CODE",
         "DIRECTORY_CORE_ENTRY_TYPE_CODE",
@@ -325,6 +333,12 @@ fn main() {
             val
         ));
         println!("cargo:rustc-cfg=has_character_strings");
+    }
+    if let Some(val) = find_define(&text, "COMPLEX_CHARACTER_STRING_WIDETAG") {
+        out.push_str(&format!(
+            "pub const COMPLEX_CHARACTER_STRING_WIDETAG: u32 = {};\n",
+            val
+        ));
     }
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("genesis.rs"), out)
         .unwrap();
