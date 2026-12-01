@@ -151,6 +151,17 @@ int main(void)
     printf("#define RUST_SIZEOF_OS_CONTEXT %lu\n", (unsigned long)sizeof(os_context_t));
     printf("#define RUST_LISP_LINKAGE_SPACE_SIZE %lu\n",
            (unsigned long)LISP_LINKAGE_SPACE_SIZE);
+    printf("#define RUST_ALIEN_LINKAGE_SPACE_SIZE %d\n", ALIEN_LINKAGE_SPACE_SIZE);
+    /* x86-64-arch.c: the two static symbols whose value slots it writes,
+     * and the size of the trailer constants block. */
+    printf("#define RUST_N_PROFILE_SITES_VALUE_OFFSET %lu\n",
+           (unsigned long)((lispobj)N_PROFILE_SITES - LOWTAG_MASK - STATIC_SPACE_START
+                           + offsetof(struct symbol, value)));
+    printf("#define RUST_CALLBACK_WRAPPER_TRAMPOLINE_VALUE_OFFSET %lu\n",
+           (unsigned long)((lispobj)CALLBACK_WRAPPER_TRAMPOLINE - LOWTAG_MASK - STATIC_SPACE_START
+                           + offsetof(struct symbol, value)));
+    printf("#define RUST_SIZEOF_static_trailer_constants %lu\n",
+           (unsigned long)sizeof(struct static_trailer_constants));
     printf("#define RUST_STATE_DEAD %d\n", STATE_DEAD);
     /* runtime.c's startup driver installs its interrupt handlers by these
      * numbers, which come from the OS headers rather than from a guess. */
@@ -264,6 +275,7 @@ int main(void)
     OFFSET(compiled_debug_info, name);
     OFFSET(compiled_debug_info, contexts);
     OFFSET(compiled_debug_info, fun_map);
+    OFFSET(compiled_debug_info, eh_locs);
     OFFSET(package, _name);
     printf("#define RUST_TLS_FREE_INTERRUPT_CONTEXT_INDEX %d\n",
            FREE_INTERRUPT_CONTEXT_INDEX_tlsindex);

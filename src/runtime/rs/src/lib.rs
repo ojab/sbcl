@@ -159,6 +159,21 @@ mod sprof;
     not(lisp_feature_nonstop_foreign_call)
 ))]
 mod alloc;
+// x86-64-arch.c's Linux x86-64 build with linkage/immobile space, soft card
+// marks, futexes and INT3 breakpoints.  Other configurations keep the C file.
+#[cfg(all(
+    lisp_feature_linux,
+    lisp_feature_x86_64,
+    lisp_feature_sb_thread,
+    lisp_feature_linkage_space,
+    lisp_feature_immobile_space,
+    lisp_feature_soft_card_marks,
+    lisp_feature_sb_futex,
+    not(lisp_feature_sb_safepoint),
+    not(lisp_feature_ud2_breakpoints),
+    not(lisp_feature_int4_breakpoints)
+))]
+mod x86_64_arch;
 #[cfg(not(lisp_feature_darwin_jit))]
 mod stringspace;
 mod var_io;

@@ -25,7 +25,15 @@ use crate::support::Lispobj;
 // call_into_lisp is assembly with its own idea of the C calling
 // convention: on x86-64 it is declared sysv_abi, so that it agrees with
 // the System V one even where the platform's default differs.
-#[cfg(lisp_feature_x86_64)]
+// On Linux the C's sysv_abi is just the C ABI, and the Rust definition in
+// x86_64_arch.rs is extern "C"; declaring this one sysv64 made ThinLTO treat
+// the call as unreachable when it was inlined into new_thread_trampoline.
+#[cfg(all(lisp_feature_x86_64, lisp_feature_linux))]
+unsafe extern "C" {
+    fn call_into_lisp(function: Lispobj, args: *mut Lispobj, nargs: c_int) -> Lispobj;
+}
+
+#[cfg(all(lisp_feature_x86_64, not(lisp_feature_linux)))]
 unsafe extern "sysv64" {
     fn call_into_lisp(function: Lispobj, args: *mut Lispobj, nargs: c_int) -> Lispobj;
 }

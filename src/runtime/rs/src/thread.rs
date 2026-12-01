@@ -217,7 +217,10 @@ pub extern "C" fn sb_get_os_thread_id() -> c_int {
     // SAFETY: gettid has no preconditions.
     let tid = crate::linux_os::sb_GetTID();
     gc_assert(tid != 0, b"GC invariant lost: thread id\0");
-    tid
+    // The check makes LLVM infer a disjoint (empty) return range for this
+    // function, which made release callers treat the return as unreachable.
+    // Hide the value from that inference.
+    core::hint::black_box(tid)
 }
 
 /// `summarize_gc_stats`, registered with atexit.

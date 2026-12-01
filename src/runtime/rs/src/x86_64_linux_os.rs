@@ -34,7 +34,7 @@ type Greg = i64;
 /// # Safety
 ///
 /// CONTEXT must be a live signal context.
-unsafe fn greg_addr(context: *mut c_void, index: usize) -> *mut Greg {
+pub(crate) unsafe fn greg_addr(context: *mut c_void, index: usize) -> *mut Greg {
     // SAFETY: per the contract; the offset comes from the C compiler.
     unsafe {
         (context as *mut u8)

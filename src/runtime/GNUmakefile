@@ -160,6 +160,24 @@ endif
 
 ifdef LISP_FEATURE_LINUX
 ifdef LISP_FEATURE_X86_64
+ifdef LISP_FEATURE_SB_THREAD
+ifdef LISP_FEATURE_LINKAGE_SPACE
+ifdef LISP_FEATURE_IMMOBILE_SPACE
+ifdef LISP_FEATURE_SOFT_CARD_MARKS
+ifdef LISP_FEATURE_SB_FUTEX
+ifndef LISP_FEATURE_SB_SAFEPOINT
+ifndef LISP_FEATURE_UD2_BREAKPOINTS
+ifndef LISP_FEATURE_INT4_BREAKPOINTS
+# x86-64-arch.c's Linux x86-64 build.
+RUST_PORTED_SRC += x86-64-arch.c
+endif
+endif
+endif
+endif
+endif
+endif
+endif
+endif
 # alloc.c's threaded x86-64 gencgc build with system TLABs and the
 # relocatable static space.
 ifdef LISP_FEATURE_SB_THREAD
