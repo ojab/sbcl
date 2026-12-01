@@ -47,6 +47,8 @@
 #include "genesis/gc-tables.h"
 #include "genesis/instance.h"
 #include "genesis/package.h"
+#include "genesis/sap.h"
+#include "genesis/weak-pointer.h"
 #include "genesis/split-ordered-list.h"
 #include "genesis/thread.h"
 #include "genesis/unwind-block.h"
@@ -454,6 +456,12 @@ int main(void)
     OFFSET(extra_thread_data, mixed_page_hint);
     OFFSET(extra_thread_data, cons_page_hint);
     OFFSET(hash_table, next_weak_hash_table);
+    /* traceroot.c */
+    OFFSET(closure, fun);
+    OFFSET(sap, pointer);
+    OFFSET(weak_pointer, value);
+    printf("#define RUST_LFLIST_NODE_LAYOUT_ID %d\n", LFLIST_NODE_LAYOUT_ID);
+    printf("#define RUST_PAGE_TYPE_UNBOXED %d\n", PAGE_TYPE_UNBOXED);
     printf("#define RUST_FREE_TLS_INDEX_VALUE_OFFSET %lu\n",
            (unsigned long)((lispobj)FREE_TLS_INDEX - LOWTAG_MASK - STATIC_SPACE_START
                            + offsetof(struct symbol, value)));

@@ -63,7 +63,7 @@ pub struct HopscotchTable {
 }
 
 pub(crate) const HOPSCOTCH_HASH_FUN_DEFAULT: i32 = 1;
-const HOPSCOTCH_HASH_FUN_MIX: i32 = 2;
+pub(crate) const HOPSCOTCH_HASH_FUN_MIX: i32 = 2;
 const HOPSCOTCH_STRING_HASH: i32 = 3;
 pub(crate) const HOPSCOTCH_VECTOR_HASH: i32 = 4;
 
@@ -229,7 +229,7 @@ pub unsafe extern "C" fn hopscotch_init() {
 // these methods.
 
 impl HopscotchTable {
-    fn max_key_index(&self) -> i32 {
+    pub(crate) fn max_key_index(&self) -> i32 {
         // Largest physical index in which you can probe without
         // overrunning the key array: logical bins plus the overlap.
         self.mask as i32 + self.hop_range - 1

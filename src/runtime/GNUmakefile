@@ -174,6 +174,23 @@ endif
 endif
 endif
 endif
+# traceroot.c's Linux x86-64 GENCGC build with the C stack as the control
+# stack.
+ifdef LISP_FEATURE_SB_THREAD
+ifdef LISP_FEATURE_GENERATIONAL
+ifdef LISP_FEATURE_IMMOBILE_SPACE
+ifdef LISP_FEATURE_SOFT_CARD_MARKS
+ifdef LISP_FEATURE_C_STACK_IS_CONTROL_STACK
+ifndef LISP_FEATURE_SB_SAFEPOINT
+ifndef LISP_FEATURE_MARK_REGION_GC
+RUST_PORTED_SRC += traceroot.c
+endif
+endif
+endif
+endif
+endif
+endif
+endif
 
 # x86-64-arch.c's Linux x86-64 build.
 ifdef LISP_FEATURE_SB_THREAD
