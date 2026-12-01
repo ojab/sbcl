@@ -245,6 +245,7 @@ fn main() {
         "FIXEDOBJ_SPACE_SIZE",
         "BACKEND_PAGE_BYTES",
         "STATIC_SPACE_SIZE",
+        "TEXT_SPACE_SIZE",
         "SAP_SIZE",
         "SAP_WIDETAG",
         "INSTANCE_DATA_START",

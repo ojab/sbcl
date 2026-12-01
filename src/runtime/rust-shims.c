@@ -63,6 +63,12 @@ unsigned long sb_alt_stack_size(void)
 #endif
 }
 
+#ifdef LISP_FEATURE_GENCGC
+#include "immobile-space.h"
+#include "gc.h"
+int sb_page_gen(int page) { return page_table[page].gen; }
+#endif
+
 #if defined(LISP_FEATURE_SB_THREAD) && defined(LISP_FEATURE_GCC_TLS) \
     && !defined(LISP_FEATURE_WIN32)
 /* globals.c's threaded residue.  The Rust crate owns every global in that

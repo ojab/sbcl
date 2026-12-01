@@ -334,6 +334,24 @@ endif
 endif
 endif
 
+ifdef LISP_FEATURE_LINUX
+ifdef LISP_FEATURE_X86_64
+ifdef LISP_FEATURE_SB_THREAD
+ifdef LISP_FEATURE_GENERATIONAL
+ifdef LISP_FEATURE_IMMOBILE_SPACE
+ifdef LISP_FEATURE_RELOCATABLE_STATIC_SPACE
+ifndef LISP_FEATURE_SB_SAFEPOINT
+ifndef LISP_FEATURE_MARK_REGION_GC
+RUST_PORTED_SRC += immobile-space.c
+endif
+endif
+endif
+endif
+endif
+endif
+endif
+endif
+
 # C that only a Rust build needs: the few things Rust cannot express, whose C
 # homes are otherwise ported and no longer compiled.  Not part of the C build,
 # where the originals still define them.

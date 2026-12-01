@@ -107,7 +107,7 @@ unsafe extern "C" {
     static mut static_space_trailer_start: *mut Lispobj;
     static mut asm_routines_start: *mut Lispobj;
     static mut asm_routines_end: *mut Lispobj;
-    static mut text_space_size: usize;
+    static mut text_space_size: u32;
     static mut immobile_space_lower_bound: usize;
     static mut immobile_space_max_offset: usize;
     static mut immobile_range_1_max_offset: usize;
@@ -976,7 +976,7 @@ pub extern "C" fn calc_immobile_space_bounds() {
     // SAFETY: writes globals the loader owns at this point.
     unsafe {
         let mut range1 = (FIXEDOBJ_SPACE_START, FIXEDOBJ_SPACE_START + FIXEDOBJ_SPACE_SIZE as usize);
-        let mut range2 = (TEXT_SPACE_START, TEXT_SPACE_START + text_space_size);
+        let mut range2 = (TEXT_SPACE_START, TEXT_SPACE_START + text_space_size as usize);
         if range1.0 == 0 {
             immobile_space_lower_bound = range2.0;
             immobile_space_max_offset = range2.1 - range2.0;
@@ -1047,8 +1047,8 @@ unsafe fn process_directory(
         if !code_start.is_null() {
             TEXT_SPACE_START = code_start as usize;
             text_space_highwatermark = sb_lisp_jit_code();
-            text_space_size = sb_lisp_code_end() as usize - TEXT_SPACE_START;
-            (*spaces.add(5)).len = text_space_size;
+            text_space_size = (sb_lisp_code_end() as usize - TEXT_SPACE_START) as u32;
+            (*spaces.add(5)).len = text_space_size as usize;
             if (text_space_highwatermark as usize) < TEXT_SPACE_START
                 || (sb_lisp_code_end() as usize) & (ELF_CORE_ALIGNMENT - 1) != 0
             {
@@ -1058,7 +1058,7 @@ unsafe fn process_directory(
             }
             os_protect(
                 TEXT_SPACE_START as *mut c_void,
-                text_space_size,
+                text_space_size as usize,
                 0x7,
             );
         }
