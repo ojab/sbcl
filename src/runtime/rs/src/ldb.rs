@@ -79,10 +79,10 @@ unsafe extern "C" {
 
     fn sb_assign_current_thread(th: *mut c_void);
     fn alloc_thread_struct(spaces: *mut c_void, control_stack_size: u32) -> *mut c_void;
-    fn protect_control_stack_hard_guard_page(dummy: *mut c_void, th: *mut c_void);
-    fn protect_control_stack_guard_page(dummy: *mut c_void, th: *mut c_void);
-    fn protect_binding_stack_hard_guard_page(dummy: *mut c_void, th: *mut c_void);
-    fn protect_binding_stack_guard_page(dummy: *mut c_void, th: *mut c_void);
+    fn protect_control_stack_hard_guard_page(protect: c_int, th: *mut c_void);
+    fn protect_control_stack_guard_page(protect: c_int, th: *mut c_void);
+    fn protect_binding_stack_hard_guard_page(protect: c_int, th: *mut c_void);
+    fn protect_binding_stack_guard_page(protect: c_int, th: *mut c_void);
     fn search_dynamic_space(pointer: *mut c_void) -> *mut Lispobj;
     static mut thread_control_stack_size: u32;
     static mut dynamic_values_bytes: i32;
@@ -144,10 +144,10 @@ unsafe fn alloc_thread() -> *mut c_void {
     // SAFETY: per the contract.
     unsafe {
         let th = alloc_thread_struct(ptr::null_mut(), thread_control_stack_size);
-        protect_control_stack_hard_guard_page(ptr::null_mut(), th);
-        protect_control_stack_guard_page(ptr::null_mut(), th);
-        protect_binding_stack_hard_guard_page(ptr::null_mut(), th);
-        protect_binding_stack_guard_page(ptr::null_mut(), th);
+        protect_control_stack_hard_guard_page(0, th);
+        protect_control_stack_guard_page(0, th);
+        protect_binding_stack_hard_guard_page(0, th);
+        protect_binding_stack_guard_page(0, th);
         th
     }
 }

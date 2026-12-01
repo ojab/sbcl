@@ -14,6 +14,7 @@
  * definitions there.
  */
 
+#include <signal.h>
 #include "genesis/sbcl.h"
 #include "runtime.h"
 #include "thread.h"
@@ -45,3 +46,19 @@ lispobj *sb_alien_linkage_values(void) { return &alien_linkage_values; }
 lispobj *sb_lisp_code_start(void) { return &lisp_code_start; }
 lispobj *sb_lisp_jit_code(void) { return &lisp_jit_code; }
 lispobj *sb_lisp_code_end(void) { return &lisp_code_end; }
+
+/* alloc.c's stack sizes.  These are preprocessor constants (and SIGSTKSZ
+ * may even be a sysconf call), so the Rust port asks this file rather than
+ * restating them. */
+unsigned long sb_binding_stack_size(void) { return BINDING_STACK_SIZE; }
+unsigned long sb_alien_stack_size(void) { return ALIEN_STACK_SIZE; }
+unsigned long sb_alt_stack_size(void)
+{
+#if defined LISP_FEATURE_WIN32
+    return 0;
+#elif defined LISP_FEATURE_ARM64 && defined LISP_FEATURE_DARWIN
+    return SIGSTKSZ;
+#else
+    return 32 * SIGSTKSZ;
+#endif
+}

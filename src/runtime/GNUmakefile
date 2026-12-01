@@ -160,6 +160,28 @@ endif
 
 ifdef LISP_FEATURE_LINUX
 ifdef LISP_FEATURE_X86_64
+# alloc.c's threaded x86-64 gencgc build with system TLABs and the
+# relocatable static space.
+ifdef LISP_FEATURE_SB_THREAD
+ifdef LISP_FEATURE_GENERATIONAL
+ifdef LISP_FEATURE_LINKAGE_SPACE
+ifdef LISP_FEATURE_IMMOBILE_SPACE
+ifdef LISP_FEATURE_RELOCATABLE_STATIC_SPACE
+ifdef LISP_FEATURE_SYSTEM_TLABS
+ifdef LISP_FEATURE_C_STACK_IS_CONTROL_STACK
+ifndef LISP_FEATURE_SB_SAFEPOINT
+ifndef LISP_FEATURE_NONSTOP_FOREIGN_CALL
+RUST_PORTED_SRC += alloc.c
+endif
+endif
+endif
+endif
+endif
+endif
+endif
+endif
+endif
+
 ifdef LISP_FEATURE_SB_THREAD
 ifndef LISP_FEATURE_BACKTRACE_ON_SIGNAL
 ifndef HAVE_LIBUNWIND
@@ -173,6 +195,7 @@ ifdef LISP_FEATURE_GENERATIONAL
 RUST_PORTED_SRC += sprof.c
 endif
 endif
+
 ifdef LISP_FEATURE_IMMOBILE_SPACE
 # coreparse.c's ELF/gengc build; the loader reads siginfo-free structures but
 # uses the x86-64 fixup formats and the ELF-embedded-core symbols.

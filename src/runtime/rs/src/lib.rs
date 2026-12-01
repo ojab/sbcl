@@ -143,6 +143,22 @@ mod search;
     lisp_feature_generational
 ))]
 mod sprof;
+// alloc.c's threaded x86-64 gencgc build with system TLABs and the
+// relocatable static space.  The other configurations keep the C file.
+#[cfg(all(
+    lisp_feature_linux,
+    lisp_feature_x86_64,
+    lisp_feature_sb_thread,
+    lisp_feature_generational,
+    lisp_feature_linkage_space,
+    lisp_feature_immobile_space,
+    lisp_feature_relocatable_static_space,
+    lisp_feature_system_tlabs,
+    lisp_feature_c_stack_is_control_stack,
+    not(lisp_feature_sb_safepoint),
+    not(lisp_feature_nonstop_foreign_call)
+))]
+mod alloc;
 #[cfg(not(lisp_feature_darwin_jit))]
 mod stringspace;
 mod var_io;

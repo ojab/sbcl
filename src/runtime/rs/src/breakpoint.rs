@@ -96,7 +96,7 @@ impl DxSap {
 /// # Safety
 ///
 /// The linkage space must be mapped, which it is once a core is loaded.
-unsafe fn static_symbol_function(index: u32) -> Lispobj {
+pub(crate) unsafe fn static_symbol_function(index: u32) -> Lispobj {
     // SAFETY: per the contract.
     unsafe {
         if index == 0 {

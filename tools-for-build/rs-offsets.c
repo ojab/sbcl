@@ -165,6 +165,8 @@ int main(void)
            (unsigned long)offsetof(struct page, type));
     printf("#define RUST_PAGE_TYPE_MASK %d\n", PAGE_TYPE_MASK);
     printf("#define RUST_PAGE_TYPE_CODE %d\n", PAGE_TYPE_CODE);
+    printf("#define RUST_PAGE_TYPE_CONS %d\n", PAGE_TYPE_CONS);
+    printf("#define RUST_PAGE_TYPE_MIXED %d\n", PAGE_TYPE_MIXED);
     printf("#define RUST_SIZEOF_FIXEDOBJ_PAGE %lu\n",
            (unsigned long)sizeof(struct fixedobj_page));
     printf("#define RUST_SIZEOF_thread %lu\n", (unsigned long)sizeof(struct thread));
@@ -409,6 +411,15 @@ int main(void)
     printf("#define RUST_TLS_GC_PENDING %d\n", GC_PENDING_tlsindex);
     printf("#define RUST_TLS_STOP_FOR_GC_PENDING %d\n", STOP_FOR_GC_PENDING_tlsindex);
     printf("#define RUST_TLS_INTERRUPTS_ENABLED %d\n", INTERRUPTS_ENABLED_tlsindex);
+    printf("#define RUST_TLS_ALLOW_WITH_INTERRUPTS %d\n", ALLOW_WITH_INTERRUPTS_tlsindex);
+    printf("#define RUST_TLS_UNBLOCK_DEFERRABLES_ON_ENABLING_INTERRUPTS_P %d\n",
+           UNBLOCK_DEFERRABLES_ON_ENABLING_INTERRUPTS_P_tlsindex);
+    printf("#define RUST_TLS_INTERRUPT_PENDING %d\n", INTERRUPT_PENDING_tlsindex);
+    printf("#define RUST_TLS_IN_WITHOUT_GCING %d\n", IN_WITHOUT_GCING_tlsindex);
+    printf("#define RUST_TLS_UNWEAKENED_VECTORS %d\n", UNWEAKENED_VECTORS_tlsindex);
+    printf("#define RUST_TLS_GC_PIN_CODE_PAGES %d\n", GC_PIN_CODE_PAGES_tlsindex);
+    printf("#define RUST_TLS_CURRENT_UNWIND_PROTECT_BLOCK %d\n",
+           CURRENT_UNWIND_PROTECT_BLOCK_tlsindex);
     printf("#define RUST_REAL_SIGSET_SIZE_BYTES %d\n", NSIG / 8);
     /* backtrace.c's describe_thread_state prints the pending handler. */
     OFFSET(interrupt_data, pending_handler);
@@ -453,7 +464,15 @@ int main(void)
     OFFSET(thread, os_address);
     OFFSET(thread, sprof_enable);
     OFFSET(thread, sprof_data);
+    OFFSET(thread, this);
+    OFFSET(thread, profile_data);
+    OFFSET(thread, tls_size);
+    OFFSET(thread, alien_stack_pointer);
+    OFFSET(thread, no_tls_value_marker);
+    OFFSET(thread, stepping);
+    OFFSET(thread, arena);
     OFFSET(extra_thread_data, sprof_lock);
+    OFFSET(extra_thread_data, arena_savearea);
     OFFSET(thread_state_word, user_thread_p);
     OFFSET(thread_state_word, alien_stack_guard_page_protected);
     OFFSET(thread_state_word, binding_stack_guard_page_protected);
@@ -612,6 +631,16 @@ int main(void)
     /* NIL rides along with them: static space start is chosen at load.*/
     printf("#define RUST_NIL_OFFSET %lu\n",
            (unsigned long)(NIL - STATIC_SPACE_START));
+
+    /* alloc.c: the thread layout's stack sizes, the CSP page, and the
+     * constants its allocation entry points test. */
+    printf("#define RUST_LARGE_OBJECT_SIZE %lu\n", (unsigned long)LARGE_OBJECT_SIZE);
+    printf("#define RUST_CONS_PAGE_USABLE_BYTES %lu\n",
+           (unsigned long)(MAX_CONSES_PER_PAGE*CONS_SIZE*N_WORD_BYTES));
+    printf("#define RUST_THREAD_CSP_PAGE_SIZE %lu\n",
+           (unsigned long)THREAD_CSP_PAGE_SIZE);
+    printf("#define RUST_HEAP_EXHAUSTED_ERROR_FNAME_INDEX %d\n",
+           HEAP_EXHAUSTED_ERROR_fname_index);
 
     /* parse.c also needs a few values that only the arch and symbol
      * headers know: the register count, and the tls index of
