@@ -158,6 +158,15 @@ endif
 endif
 endif
 
+ifdef LISP_FEATURE_LARGEFILE
+ifeq ($(LISP_FEATURE_64_BIT),1)
+# largefile.c's wrappers are one-line forwards when off_t is already 64
+# bits; a 32-bit build, whose wrappers have to call lseek64 and friends,
+# keeps the C file.
+RUST_PORTED_SRC += largefile.c
+endif
+endif
+
 ifdef LISP_FEATURE_USE_SYS_MMAP
 # linux-mman.c maps the GC's spaces with the system call; a build that uses
 # the C library's mmap keeps the C file.

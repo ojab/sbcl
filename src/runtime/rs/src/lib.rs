@@ -61,6 +61,10 @@ mod support;
 // Windows variant of what is here.
 #[cfg(not(lisp_feature_win32))]
 mod os_common;
+// largefile.c's wrappers forward to the C library on a 64-bit target; the
+// 32-bit build, whose off_t needs the lseek64 family, keeps the C file.
+#[cfg(all(lisp_feature_largefile, target_pointer_width = "64"))]
+mod largefile;
 // linux-mman.c needs the mmap system call, which is what the use-sys-mmap
 // feature selects; a linux build without it keeps the C file.
 #[cfg(all(lisp_feature_linux, lisp_feature_use_sys_mmap))]

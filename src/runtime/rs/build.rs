@@ -376,6 +376,7 @@ fn main() {
         "LISP_FEATURE_USE_SYS_MMAP",
         "LISP_FEATURE_ANSI_COMPLIANT_LOAD_TRUENAME",
         "LISP_FEATURE_ARM64",
+        "LISP_FEATURE_LARGEFILE",
         "LISP_FEATURE_ARM",
     ] {
         if has_feature(&text, feature) {
