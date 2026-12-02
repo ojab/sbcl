@@ -711,6 +711,9 @@ int main(void)
            HEAP_EXHAUSTED_ERROR_fname_index);
     printf("#define RUST_PAGE_TYPE_BOXED %d\n", PAGE_TYPE_BOXED);
     printf("#define RUST_WORD_SHIFT %d\n", WORD_SHIFT);
+    printf("#define RUST_RUN_GC_HOOKS_VALUE_OFFSET %lu\n",
+           (unsigned long)((lispobj)RUN_GC_HOOKS - LOWTAG_MASK - STATIC_SPACE_START
+                           + offsetof(struct symbol, value)));
     printf("#define RUST_SUB_GC_FNAME_INDEX %d\n", SUB_GC_fname_index);
     printf("#define RUST_POST_GC_FNAME_INDEX %d\n", POST_GC_fname_index);
 

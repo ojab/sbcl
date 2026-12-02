@@ -1352,35 +1352,6 @@ CONDITION_VARIABLE finalizer_condvar;
 pthread_mutex_t finalizer_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t finalizer_condvar = PTHREAD_COND_INITIALIZER;
 #endif
-void finalizer_thread_wait () {
-    ignore_value(mutex_acquire(&finalizer_mutex));
-    /* Sleep only if we should be running but there is no post-GC hook to run.
-     * Finalizers per se do not have an assurance of quick execution. Namely,
-     * there is a race between deciding to wait and testing whether a finalizer
-     * should run. That's OK, though in fact it would be fairly simple to
-     * examine FINALIZERS_TRIGGERED as part of the condition here */
-    if (finalizer_thread_runflag && SYMBOL(RUN_GC_HOOKS)->value == 0)
-        CONDITION_VAR_WAIT(&finalizer_condvar, &finalizer_mutex);
-    ignore_value(mutex_release(&finalizer_mutex));
-}
-void finalizer_thread_wake (int run_hooks) {
-    if (run_hooks) {
-        ignore_value(mutex_acquire(&finalizer_mutex));
-        // This has to be atomic because the finalizer thread doesn't acquire
-        // the mutex when decrementing
-        __sync_add_and_fetch(&SYMBOL(RUN_GC_HOOKS)->value, make_fixnum(1));
-        CONDITION_VAR_WAKE_ALL(&finalizer_condvar);
-        ignore_value(mutex_release(&finalizer_mutex));
-    } else { // just poke the finalizer thread and hope it runs something
-        CONDITION_VAR_WAKE_ALL(&finalizer_condvar);
-    }
-}
-void finalizer_thread_stop () {
-    ignore_value(mutex_acquire(&finalizer_mutex));
-    finalizer_thread_runflag = 0;
-    CONDITION_VAR_WAKE_ALL(&finalizer_condvar);
-    ignore_value(mutex_release(&finalizer_mutex));
-}
 #endif
 
 #ifdef TRACE_MMAP_SYSCALLS

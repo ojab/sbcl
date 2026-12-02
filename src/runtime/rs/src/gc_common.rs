@@ -28,7 +28,8 @@ use crate::offsets::{
     OFFSET_THREAD__LISP_THREAD, OFFSET_THREAD_INSTANCE__UW_PRIMITIVE_THREAD,
     OFFSET_GENERATION__BYTES_ALLOCATED, NUM_GENERATIONS,
     PAGE_TYPE_BOXED, PAGE_TYPE_MASK, POST_GC_FNAME_INDEX, SIZEOF_GENERATION,
-    SUB_GC_FNAME_INDEX, TLS_ALLOW_WITH_INTERRUPTS, TLS_INTERRUPTS_ENABLED, WORD_SHIFT,
+    RUN_GC_HOOKS_VALUE_OFFSET, SUB_GC_FNAME_INDEX, TLS_ALLOW_WITH_INTERRUPTS,
+    TLS_INTERRUPTS_ENABLED, WORD_SHIFT,
     OFFSET_SOLIST_NODE___NODE_NEXT, OFFSET_SOLIST_NODE__NODE_HASH,
     OFFSET_SOLIST_NODE__SO_DATA, OFFSET_SOLIST_NODE__SO_KEY,
     OFFSET_SPLIT_ORDERED_LIST__HEAD, OFFSET_SPLIT_ORDERED_LIST__UW_COUNT, OFFSET_VECTOR__DATA,
@@ -864,6 +865,59 @@ pub unsafe extern "C" fn maybe_gc(context: *mut c_void) -> bool {
     }
 }
 
+fn run_gc_hooks_value() -> *mut Lispobj {
+    crate::support::static_space_address(RUN_GC_HOOKS_VALUE_OFFSET) as *mut Lispobj
+}
+
+/// `finalizer_thread_wait`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn finalizer_thread_wait() {
+    // SAFETY: the C-owned mutex and condvar are initialized.
+    unsafe {
+        libc::pthread_mutex_lock(core::ptr::addr_of_mut!(finalizer_mutex));
+        if finalizer_thread_runflag != 0 && *run_gc_hooks_value() == 0 {
+            libc::pthread_cond_wait(
+                core::ptr::addr_of_mut!(finalizer_condvar),
+                core::ptr::addr_of_mut!(finalizer_mutex),
+            );
+        }
+        libc::pthread_mutex_unlock(core::ptr::addr_of_mut!(finalizer_mutex));
+    }
+}
+
+/// `finalizer_thread_wake`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn finalizer_thread_wake(run_hooks: c_int) {
+    // SAFETY: the C-owned mutex and condvar are initialized.
+    unsafe {
+        if run_hooks != 0 {
+            libc::pthread_mutex_lock(core::ptr::addr_of_mut!(finalizer_mutex));
+            // This has to be atomic because the finalizer thread does not
+            // acquire the mutex when decrementing.
+            (*(run_gc_hooks_value() as *const core::sync::atomic::AtomicUsize)).fetch_add(
+                make_fixnum(1),
+                core::sync::atomic::Ordering::SeqCst,
+            );
+            libc::pthread_cond_broadcast(core::ptr::addr_of_mut!(finalizer_condvar));
+            libc::pthread_mutex_unlock(core::ptr::addr_of_mut!(finalizer_mutex));
+        } else {
+            libc::pthread_cond_broadcast(core::ptr::addr_of_mut!(finalizer_condvar));
+        }
+    }
+}
+
+/// `finalizer_thread_stop`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn finalizer_thread_stop() {
+    // SAFETY: the C-owned mutex and condvar are initialized.
+    unsafe {
+        libc::pthread_mutex_lock(core::ptr::addr_of_mut!(finalizer_mutex));
+        finalizer_thread_runflag = 0;
+        libc::pthread_cond_broadcast(core::ptr::addr_of_mut!(finalizer_condvar));
+        libc::pthread_mutex_unlock(core::ptr::addr_of_mut!(finalizer_mutex));
+    }
+}
+
 /// `valid_tagged_pointer_p`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn valid_tagged_pointer_p(pointer: Lispobj) -> c_int {
@@ -1061,6 +1115,9 @@ unsafe extern "C" {
     static mut next_free_page: c_int;
     static mut bytes_allocated: usize;
     static mut generations: [u8; 0];
+    static mut finalizer_mutex: libc::pthread_mutex_t;
+    static mut finalizer_condvar: libc::pthread_cond_t;
+    static mut finalizer_thread_runflag: c_int;
     static mut weak_pointer_chain: *mut Lispobj;
     static mut weak_vectors: *mut c_void;
 }
