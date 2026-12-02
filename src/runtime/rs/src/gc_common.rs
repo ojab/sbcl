@@ -992,6 +992,54 @@ unsafe fn scavenge_immobile_descriptor(ptr: Lispobj) -> c_int {
     }
 }
 
+unsafe fn make_cons_list(copy: *mut Cons, cdr: Lispobj) {
+    // SAFETY: COPY is a fresh cons.
+    unsafe {
+        (*copy).cdr = cdr;
+    }
+}
+
+unsafe fn trans_list(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded from-space cons.
+    unsafe {
+        let copy = sb_gc_cons_alloc(core::mem::size_of::<Cons>() as isize) as *mut Cons;
+        let new_list_pointer = make_lispobj(copy as *const u8, LIST_POINTER_LOWTAG);
+        let native = (object - LIST_POINTER_LOWTAG as Lispobj) as *mut Cons;
+        (*copy).car = (*native).car;
+        let mut cdr = (*native).cdr;
+        crate::support::set_forwarding_pointer(native as *mut u8, new_list_pointer);
+        let mut tail = copy;
+        while (cdr & LOWTAG_MASK as Lispobj) == LIST_POINTER_LOWTAG as Lispobj && from_space_p(cdr) {
+            let native_cdr = (cdr - LIST_POINTER_LOWTAG as Lispobj) as *mut Cons;
+            if forwarding_pointer_p(native_cdr as *const u8) {
+                cdr = forwarding_pointer_value(native_cdr as *const u8);
+                break;
+            }
+            let cdr_copy = sb_gc_cons_alloc(core::mem::size_of::<Cons>() as isize) as *mut Cons;
+            (*cdr_copy).car = (*native_cdr).car;
+            let next = (*native_cdr).cdr;
+            let tagged_copy = make_lispobj(cdr_copy as *const u8, LIST_POINTER_LOWTAG);
+            (*tail).cdr = tagged_copy;
+            crate::support::set_forwarding_pointer(native_cdr as *mut u8, tagged_copy);
+            tail = cdr_copy;
+            cdr = next;
+        }
+        make_cons_list(tail, cdr);
+        new_list_pointer
+    }
+}
+
+/// `scav_list_pointer`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_list_pointer(where_: *mut Lispobj, object: Lispobj) -> isize {
+    // SAFETY: OBJECT is a list pointer in from-space.
+    unsafe {
+        let copy = trans_list(object);
+        *where_ = copy;
+        1
+    }
+}
+
 /// `heap_scavenge`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn heap_scavenge(start: *mut Lispobj, end: *mut Lispobj) {
@@ -1309,13 +1357,13 @@ unsafe extern "C" {
     static mut weak_objects: crate::hopscotch::HopscotchTable;
     fn gc_private_cons(car: usize, cdr: usize) -> usize;
     fn gc_private_free(cons: *mut c_void);
-    fn sb_gc_cons_alloc(nbytes: isize) -> *mut c_void;
     fn sb_notice_pointer_store(base: *mut c_void, slot: *mut c_void);
     fn sb_ensure_non_ptr_word_writable(addr: *mut c_void);
     fn sb_ensure_cons_region_closed();
     fn sb_scav_ptr(index: u32, where_: *mut Lispobj, object: Lispobj) -> isize;
     fn sb_scavtab_call(widetag: u32, where_: *mut Lispobj, object: Lispobj) -> isize;
     fn enliven_immobile_obj(ptr: *mut Lispobj, rescan: c_int);
+    fn sb_gc_cons_alloc(nbytes: isize) -> *mut c_void;
     fn sb_current_thread() -> *mut c_void;
     fn fake_foreign_function_call(context: *mut c_void);
     fn undo_fake_foreign_function_call(context: *mut c_void);

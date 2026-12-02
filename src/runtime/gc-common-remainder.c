@@ -102,6 +102,7 @@ sword_t sb_scavtab_call(unsigned widetag, lispobj *where, lispobj object)
 {
     return scavtab[widetag](where, object);
 }
+sword_t scav_list_pointer(lispobj *where, lispobj object);
 
 /* Fixup the pointer in 'object' which is stored at *addr.
  * That is, rewrite *addr if (and only if) 'object' got moved.
@@ -463,58 +464,6 @@ scav_instance_pointer(lispobj *where, lispobj object)
  * lists and conses
  */
 
-static inline lispobj
-trans_list(lispobj object)
-{
-    /* Copy 'object'. */
-    struct cons *copy = (struct cons *)
-        gc_general_alloc(cons_region, sizeof(struct cons), PAGE_TYPE_CONS);
-    NOTE_TRANSPORTING(object, copy, CONS_SIZE);
-    lispobj new_list_pointer = make_lispobj(copy, LIST_POINTER_LOWTAG);
-    copy->car = CONS(object)->car;
-    /* Grab the cdr: set_forwarding_pointer will clobber it in GENCGC  */
-    lispobj cdr = CONS(object)->cdr;
-    set_forwarding_pointer((lispobj *)CONS(object), new_list_pointer);
-
-    /* Try to linearize the list in the cdr direction to help reduce
-     * paging. */
-    while (listp(cdr) && from_space_p(cdr)) {
-        lispobj* native_cdr = (lispobj*)CONS(cdr);
-        if (forwarding_pointer_p(native_cdr)) {  // Might as well fix now.
-            cdr = forwarding_pointer_value(native_cdr);
-            break;
-        }
-        /* Copy 'cdr'. */
-        struct cons *cdr_copy = (struct cons*)
-            gc_general_alloc(cons_region, sizeof(struct cons), PAGE_TYPE_CONS);
-        NOTE_TRANSPORTING(cdr, cdr_copy, CONS_SIZE);
-        cdr_copy->car = ((struct cons*)native_cdr)->car;
-        /* Grab the cdr before it is clobbered. */
-        lispobj next = ((struct cons*)native_cdr)->cdr;
-        /* Set cdr of the predecessor, and store an FP. */
-        set_forwarding_pointer(native_cdr,
-                               copy->cdr = make_lispobj(cdr_copy,
-                                                        LIST_POINTER_LOWTAG));
-        copy = cdr_copy;
-        cdr = next;
-    }
-    copy->cdr = cdr;
-    return new_list_pointer;
-}
-
-static sword_t
-scav_list_pointer(lispobj *where, lispobj object)
-{
-    gc_dcheck(listp(object));
-
-    lispobj copy = trans_list(object);
-    gc_dcheck(copy != object);
-
-    CHECK_COPY_POSTCONDITIONS(copy, LIST_POINTER_LOWTAG);
-
-    *where = copy;
-    return 1;
-}
 
 /*
  * scavenging and transporting other pointers
