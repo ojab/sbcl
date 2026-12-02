@@ -113,6 +113,7 @@ void sb_set_instance_layout(lispobj *where, lispobj layout)
 sword_t scav_closure(lispobj*, lispobj);
 sword_t scav_instance(lispobj*, lispobj); sword_t size_instance(lispobj*);
 sword_t scav_funinstance(lispobj*, lispobj);
+sword_t scav_vector_t(lispobj*, lispobj);
 sword_t scav_symbol(lispobj*, lispobj); lispobj trans_symbol(lispobj); sword_t size_symbol(lispobj*);
 sword_t scav_fdefn(lispobj*, lispobj); lispobj trans_fdefn(lispobj); sword_t size_fdefn(lispobj*);
 sword_t scav_other_pointer(lispobj*, lispobj);
@@ -711,136 +712,6 @@ static inline bool stable_eql_hash_p(lispobj obj)
     /* Though at least partly writable, vector element 1 could be on a write-protected page. */ \
     if (rehash) \
       NON_FAULTING_STORE(KV_PAIRS_REHASH(data) |= make_fixnum(1), &data[1])
-
-static void scan_nonweak_kv_vector(struct vector *kv_vector, void (*scav_entry)(lispobj*))
-{
-    lispobj* data = kv_vector->data;
-
-    if (!vector_flagp(kv_vector->header, VectorAddrHashing)) {
-        // All keys were hashed address-insensitively
-        return (void)scavenge(data + 2, KV_PAIRS_HIGH_WATER_MARK(data) * 2);
-    }
-    // Read the hash vector (or NIL) from the last element. If the last element
-    // satisfies instancep() then this vector belongs to a weak table,
-    // and the KV vector has had its weakness removed temporarily to simplify
-    // rehashing, which occurs only when rehashing without growing.
-    // When growing a weak table, the KV vector is not created as weak initially;
-    // its last element points to the hash-vector as for any strong KV vector.
-    sword_t kv_length = vector_len(kv_vector);
-    lispobj kv_supplement = data[kv_length-1];
-    bool eql_hashing = 0; // whether this table is an EQL table
-    if (instancep(kv_supplement)) {
-        struct hash_table* ht = (struct hash_table*)native_pointer(kv_supplement);
-        eql_hashing = hashtable_kind(ht) == HASHTABLE_KIND_EQL;
-        kv_supplement = ht->hash_vector;
-    } else if (kv_supplement == LISP_T) { // EQL hashing on a non-weak table
-        eql_hashing = 1;
-        kv_supplement = NIL;
-    }
-    uint32_t *hashvals = 0;
-    if (kv_supplement != NIL) {
-        hashvals = get_array_data(kv_supplement, SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG);
-        gc_assert(2 * vector_len(VECTOR(kv_supplement)) + 1 == kv_length);
-    }
-    SCAV_ENTRIES(1, );
-}
-
-sword_t
-scav_vector_t(lispobj *where, lispobj header)
-{
-    sword_t length = vector_len((struct vector*)where);
-
-    check_shadow_bits(where);
-    /* SB-VM:VECTOR-HASHING-FLAG is set for all hash tables in the
-     * Lisp HASH-TABLE code to indicate need for special GC support.
-     * But note that if the vector is a hashing vector that is neither
-     * weak nor contains any key hashed by its address, then it is basically
-     * a regular vector, except that GC needs only to look at cells below
-     * the high-water-mark, plus the SUPPLEMENT slot at the end */
-    if (vector_flags_zerop(header)) { // ordinary simple-vector
- normal:
-        scavenge(where + 2, length);
-        goto done;
-    }
-
-    if (vector_is_weak_not_hashing_p(header)) {
-        add_to_weak_vector_list(where, header);
-        goto done;
-    }
-
-    lispobj* data = where + 2;
-    // Verify that the rehash stamp is a fixnum
-    gc_assert(fixnump(data[1]));
-
-    /* Scavenge element (length-1), which may be a hash-table structure
-     * or a vector of hashes, depending on the table kind/weakness */
-    scavenge(&data[length-1], 1);
-    if (!vector_flagp(header, VectorWeak)) {
-        scan_nonweak_kv_vector((struct vector*)where, gc_scav_pair);
-        goto done;
-    }
-
-    lispobj ltable = data[length-1];
-    if (!is_lisp_pointer(ltable)) {
-        /* This'll happen when REHASH clears the header of old-kv-vector
-         * and fills it with zero, but some other thread simulatenously
-         * sets the header in %%PUTHASH.
-         */
-        /* And it's ok if the table backpointer hasn't been stored yet,
-         * if the high-water-mark is 0 */
-        if (KV_PAIRS_HIGH_WATER_MARK(data))
-            fprintf(stderr,
-                "Warning: no pointer at %p in hash table: this indicates "
-                "non-fatal corruption caused by concurrent access to a "
-                "hash-table from multiple threads. Any accesses to "
-                "hash-tables shared between threads should be protected "
-                "by locks.\n", &data[length-1]);
-        goto normal;
-    }
-    struct hash_table *hash_table  = (struct hash_table *)native_pointer(ltable);
-    if (widetag_of(&hash_table->header) != INSTANCE_WIDETAG) {
-        lose("hash table not instance (%"OBJ_FMTX" at %p)",
-             hash_table->header,
-             hash_table);
-    }
-    gc_assert(hashtable_weakp(hash_table));
-
-    /* Scavenge slots of hash table, which will fix the positions of the other
-     * needed objects. */
-    scav_instance((lispobj *)hash_table, hash_table->header);
-
-    /* Cross-check the kv_vector. */
-    if (where != native_pointer(hash_table->pairs))
-        lose("hash_table table!=this table %"OBJ_FMTX, hash_table->pairs);
-
-    if ((lispobj)hash_table->next_weak_hash_table == NIL) {
-        int weakness = hashtable_weakness(hash_table);
-        bool defer = 1;
-        /* Key-AND-Value means that no scavenging can/will be performed as
-         * a consequence of visiting the table. Each entry is looked at once
-         * only, after _all_ other work is done, and then it's either live
-         * or it isn't based on whether both halves are live. So the initial
-         * value of 'defer = 1' is correct. For all other weakness kinds,
-         * we might be able to skip rescan depending on whether all entries
-         * are actually live right now, as opposed to provisionally live */
-        if (weakness != WEAKNESS_KEY_AND_VALUE)
-            defer = scan_weak_hashtable(hash_table,
-                                        weak_ht_alivep_funs[weakness],
-                                        gc_scav_pair);
-        /* There is a down-side to *not* pushing the table into the list,
-         * but it should not matter too much: if we attempt to scavenge more
-         * than once (when and only when the newspace areas overflow),
-         * then we don't know that we already did it, and we'll do it again.
-         * This is the same as occurs on all other objects */
-        if (defer) {
-            NON_FAULTING_STORE(hash_table->next_weak_hash_table = weak_hash_tables,
-                               &hash_table->next_weak_hash_table);
-            weak_hash_tables = hash_table;
-        }
-    }
- done:
-    return (ALIGN_UP(length + 2, 2));
-}
 
 /* Walk through the chain whose first element is *FIRST and remove
  * dead weak entries. Such entries are linked into a list which is distinct
