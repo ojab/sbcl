@@ -1267,65 +1267,6 @@ static sword_t size_weakptr(lispobj *where) {
       : ALIGN_UP(WEAK_POINTER_SIZE, 2);
 }
 
-void smash_weak_pointers(void)
-{
-    struct weak_pointer *wp, *next_wp;
-    for (wp = weak_pointer_chain; wp != WEAK_POINTER_CHAIN_END; wp = next_wp) {
-        gc_assert(widetag_of(&wp->header) == WEAK_POINTER_WIDETAG);
-        next_wp = get_weak_pointer_next(wp);
-        reset_weak_pointer_next(wp);
-
-        lispobj val = wp->value;
-        /* A weak pointer is placed onto the list only if it points to an object
-         * that could potentially die. So first of all, 'val' must be a pointer,
-         * and secondly it must not be in the assumed live set, which is checked
-         * below by way of falling into lose(), which shouldn't happen */
-        gc_assert(is_lisp_pointer(val));
-
-        /* Now, we need to check whether the object has been forwarded. If
-         * it has been, the weak pointer is still good and needs to be
-         * updated. Otherwise, the weak pointer needs to be broken. */
-        TEST_WEAK_CELL(wp->value, val, UNBOUND_MARKER_WIDETAG)
-        // Large objects are "moved" by touching the page table gen field.
-        // Do nothing if the target of this weak pointer had that happen.
-        else if (new_space_p(val)) { }
-        else
-            lose("unbreakable pointer %p", wp);
-    }
-    weak_pointer_chain = WEAK_POINTER_CHAIN_END;
-
-    struct cons* vectors = weak_vectors;
-    while (vectors) {
-        struct vector* vector = (struct vector*)vectors->car;
-        vectors = (struct cons*)vectors->cdr;
-        ensure_non_ptr_word_writable(&vector->header);
-        UNSET_WEAK_VECTOR_VISITED(vector);
-        sword_t len = vector_len(vector);
-        sword_t i;
-        for (i = 0; i<len; ++i) {
-            lispobj val = vector->data[i];
-            // Ignore non-pointers
-            if (is_lisp_pointer(val)) {
-                TEST_WEAK_CELL(vector->data[i], val, NIL);
-            }
-        }
-    }
-    weak_vectors = 0;
-
-    if (!tlsindex_to_symbol_map) return;
-    /* If the weak map is present, Lisp could potentially recycle unused TLS indices
-     * by finding an empty element below the free TLS index.  Not currently done */
-    int i;
-    int n_elements = dynamic_values_bytes / bytes_per_tls_symbol;
-    for (i=0; i<n_elements; ++i) {
-        lispobj symbol = tlsindex_to_symbol_map[i];
-        if (symbol != NO_TLS_VALUE_MARKER) {
-            TEST_WEAK_CELL(tlsindex_to_symbol_map[i], symbol, NO_TLS_VALUE_MARKER);
-        }
-    }
-}
-
-
 /* Hash tables */
 
 /* List of weak hash tables chained through their NEXT-WEAK-HASH-TABLE
@@ -1355,15 +1296,6 @@ static inline void *get_array_data(lispobj array, int widetag)
 }
 
 extern uword_t gc_private_cons(uword_t, uword_t);
-
-void add_to_weak_vector_list(lispobj* vector, lispobj header)
-{
-    if (!(header & WEAK_VECTOR_VISITED_BIT)) {
-        weak_vectors = (struct cons*)gc_private_cons((uword_t)vector,
-                                                     (uword_t)weak_vectors);
-        NON_FAULTING_STORE(*vector |= WEAK_VECTOR_VISITED_BIT, vector);
-    }
-}
 
 static inline void add_trigger(lispobj triggering_object, lispobj* plivened_object)
 {

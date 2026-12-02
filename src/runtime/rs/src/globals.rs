@@ -25,9 +25,9 @@ use crate::support::{Lispobj, N_WORD_BYTES};
 /// loads (x86-64), where a symbol's value cell is addressed through the
 /// thread's TLS block.
 #[cfg(lisp_feature_tls_load_indirect)]
-const BYTES_PER_TLS_SYMBOL: i32 = (N_WORD_BYTES * 2) as i32;
+pub(crate) const BYTES_PER_TLS_SYMBOL: i32 = (N_WORD_BYTES * 2) as i32;
 #[cfg(not(lisp_feature_tls_load_indirect))]
-const BYTES_PER_TLS_SYMBOL: i32 = N_WORD_BYTES as i32;
+pub(crate) const BYTES_PER_TLS_SYMBOL: i32 = N_WORD_BYTES as i32;
 
 // The space boundaries and free pointers are filled in by validate() and
 // coreparse(), so they all start null.

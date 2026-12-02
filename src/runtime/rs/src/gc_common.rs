@@ -23,13 +23,13 @@ use crate::offsets::{
     OFFSET_COMPILED_DEBUG_INFO__REST, OFFSET_SOLIST_NODE___NODE_NEXT,
     OFFSET_SOLIST_NODE__NODE_HASH, OFFSET_SOLIST_NODE__SO_DATA, OFFSET_SOLIST_NODE__SO_KEY,
     OFFSET_SPLIT_ORDERED_LIST__HEAD, OFFSET_SPLIT_ORDERED_LIST__UW_COUNT, OFFSET_VECTOR__DATA,
-    OFFSET_VECTOR__LENGTH_, PAGE_TYPE_CONS, SIZEOF_ALLOC_REGION,
+    OFFSET_VECTOR__LENGTH_, PAGE_TYPE_CONS, SIZEOF_ALLOC_REGION, WEAK_VECTOR_VISITED_BIT,
 };
-use crate::genesis::N_FIXNUM_TAG_BITS;
+use crate::genesis::{N_FIXNUM_TAG_BITS, UNBOUND_MARKER_WIDETAG, WEAK_POINTER_WIDETAG};
 use crate::support::{
     Lispobj, N_WORD_BYTES, fixnum_value, fixnump, forwarding_pointer_p,
-    forwarding_pointer_value, gc_assert, header_widetag, immobile_space_p, lose, native_pointer,
-    nil, object_size, widetag_of,
+    forwarding_pointer_value, gc_assert, header_widetag, immobile_space_p, is_lisp_pointer, lose,
+    native_pointer, nil, object_size, widetag_of,
 };
 
 fn compacting_p() -> bool {
@@ -166,6 +166,133 @@ unsafe fn obj_alivep(obj_base: *mut Lispobj) -> bool {
     }
 }
 
+const NO_TLS_VALUE_MARKER: Lispobj = !0;
+
+unsafe fn from_space_p(obj: Lispobj) -> bool {
+    // SAFETY: page tables are live.
+    unsafe {
+        let page = find_page_index(obj as *mut c_void);
+        page >= 0 && sb_page_gen(page) == from_space as c_int && sb_pinned_p(obj, page) == 0
+    }
+}
+
+unsafe fn new_space_p(obj: Lispobj) -> bool {
+    // SAFETY: page tables are live.
+    unsafe {
+        let page = find_page_index(obj as *mut c_void);
+        sb_page_gen(page) == new_space as c_int
+    }
+}
+
+unsafe fn test_weak_cell(
+    cell: *mut Lispobj,
+    pointee: Lispobj,
+    broken: Lispobj,
+    strict: bool,
+) {
+    // SAFETY: CELL is a weak slot.
+    unsafe {
+        let native = native_pointer(pointee);
+        if from_space_p(pointee) {
+            *cell = if forwarding_pointer_p(native) {
+                forwarding_pointer_value(native)
+            } else {
+                broken
+            };
+            return;
+        }
+        if immobile_space_p(pointee) {
+            if ((*base_pointer(pointee) >> 24) & 0x1f) as c_int == from_space as c_int {
+                *cell = broken;
+            }
+            return;
+        }
+        if strict && !new_space_p(pointee) {
+            lose(b"unbreakable weak pointer\0");
+        }
+    }
+}
+
+/// `add_to_weak_vector_list`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn add_to_weak_vector_list(
+    vector: *mut Lispobj,
+    header: Lispobj,
+) {
+    // SAFETY: VECTOR is a weak vector being scanned.
+    unsafe {
+        let visited = WEAK_VECTOR_VISITED_BIT as Lispobj;
+        if header & visited == 0 {
+            let cons = gc_private_cons(vector as usize, weak_vectors as usize);
+            weak_vectors = cons as *mut c_void;
+            *vector |= visited;
+        }
+    }
+}
+
+/// `smash_weak_pointers`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn smash_weak_pointers() {
+    // SAFETY: the world is stopped, after the mark phase.
+    unsafe {
+        let mut wp = weak_pointer_chain;
+        while wp as Lispobj != 1 {
+            gc_assert(
+                widetag_of(wp.cast()) == WEAK_POINTER_WIDETAG,
+                b"bad weak pointer in chain\0",
+            );
+            let next = (*wp >> 16) as *mut Lispobj;
+            *wp &= 0xffff;
+            let val = *wp.add(1);
+            gc_assert(is_lisp_pointer(val), b"weak pointer to non-pointer\0");
+            test_weak_cell(
+                wp.add(1),
+                val,
+                UNBOUND_MARKER_WIDETAG as Lispobj,
+                true,
+            );
+            wp = next;
+        }
+        weak_pointer_chain = core::ptr::without_provenance_mut(1);
+
+        let mut vectors = weak_vectors as *mut Lispobj;
+        while !vectors.is_null() {
+            let vector = *vectors as *mut Lispobj;
+            vectors = *vectors.add(1) as *mut Lispobj;
+            let header = *vector;
+            let visited = WEAK_VECTOR_VISITED_BIT as Lispobj;
+            gc_assert(header & visited != 0, b"weak vector not visited\0");
+            *vector = header ^ visited;
+            let len = (*vector.add(OFFSET_VECTOR__LENGTH_ / N_WORD_BYTES) as isize)
+                >> N_FIXNUM_TAG_BITS;
+            let data = vector.add(OFFSET_VECTOR__DATA / N_WORD_BYTES);
+            let mut i = 0isize;
+            while i < len {
+                let val = *data.add(i as usize);
+                if is_lisp_pointer(val) {
+                    test_weak_cell(data.add(i as usize), val, nil(), false);
+                }
+                i += 1;
+            }
+        }
+        weak_vectors = core::ptr::null_mut();
+
+        let map = crate::coreparse::tlsindex_to_symbol_map;
+        if map.is_null() {
+            return;
+        }
+        let n = crate::globals::dynamic_values_bytes / crate::globals::BYTES_PER_TLS_SYMBOL;
+        let mut i = 0;
+        while i < n {
+            let symbol = *map.add(i as usize);
+            if symbol != NO_TLS_VALUE_MARKER {
+                test_weak_cell(map.add(i as usize), symbol, NO_TLS_VALUE_MARKER, false);
+            }
+            i += 1;
+        }
+    }
+}
+
 /// `scan_finalizers`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scan_finalizers() {
@@ -256,9 +383,13 @@ unsafe extern "C" {
     fn sb_page_gen(page: c_int) -> c_int;
     fn sb_pinned_p(obj: Lispobj, page: c_int) -> c_int;
     static widetag_lowtag: [u8; 256];
+    fn gc_private_cons(car: usize, cdr: usize) -> usize;
     static mut gc_alloc_region: u8;
     static mut from_space: c_char;
+    static mut new_space: c_char;
     static mut page_table_pages: c_int;
+    static mut weak_pointer_chain: *mut Lispobj;
+    static mut weak_vectors: *mut c_void;
 }
 
 fn is_header(word: Lispobj) -> bool {
