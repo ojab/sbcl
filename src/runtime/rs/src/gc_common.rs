@@ -26,8 +26,9 @@ use crate::offsets::{
     OFFSET_HASH_TABLE__PAIRS, OFFSET_HASH_TABLE__SMASHED_CELLS,
     OFFSET_HASH_TABLE__UW_FLAGS, OFFSET_THREAD__FFCALL_ACTIVE_P,
     OFFSET_THREAD__LISP_THREAD, OFFSET_THREAD_INSTANCE__UW_PRIMITIVE_THREAD,
-    POST_GC_FNAME_INDEX, SUB_GC_FNAME_INDEX, TLS_ALLOW_WITH_INTERRUPTS,
-    TLS_INTERRUPTS_ENABLED,
+    OFFSET_GENERATION__BYTES_ALLOCATED, NUM_GENERATIONS,
+    PAGE_TYPE_BOXED, PAGE_TYPE_MASK, POST_GC_FNAME_INDEX, SIZEOF_GENERATION,
+    SUB_GC_FNAME_INDEX, TLS_ALLOW_WITH_INTERRUPTS, TLS_INTERRUPTS_ENABLED, WORD_SHIFT,
     OFFSET_SOLIST_NODE___NODE_NEXT, OFFSET_SOLIST_NODE__NODE_HASH,
     OFFSET_SOLIST_NODE__SO_DATA, OFFSET_SOLIST_NODE__SO_KEY,
     OFFSET_SPLIT_ORDERED_LIST__HEAD, OFFSET_SPLIT_ORDERED_LIST__UW_COUNT, OFFSET_VECTOR__DATA,
@@ -35,11 +36,11 @@ use crate::offsets::{
     WEAK_VECTOR_VISITED_BIT,
 };
 use crate::genesis::{
-    INSTANCE_POINTER_LOWTAG, LIST_POINTER_LOWTAG, LOWTAG_MASK, N_FIXNUM_TAG_BITS,
+    GENCGC_PAGE_BYTES, INSTANCE_POINTER_LOWTAG, LIST_POINTER_LOWTAG, LOWTAG_MASK, N_FIXNUM_TAG_BITS,
     OTHER_POINTER_LOWTAG,
     PSEUDO_STATIC_GENERATION,
     SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG, SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG,
-    UNBOUND_MARKER_WIDETAG, WEAK_POINTER_WIDETAG,
+    UNBOUND_MARKER_WIDETAG, WEAK_POINTER_WIDETAG, WIDETAG_MASK,
 };
 use crate::support::{
     Lispobj, N_WORD_BYTES, fixnum_value, fixnump, forwarding_pointer_p, lisp_t,
@@ -863,6 +864,81 @@ pub unsafe extern "C" fn maybe_gc(context: *mut c_void) -> bool {
     }
 }
 
+/// `valid_tagged_pointer_p`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn valid_tagged_pointer_p(pointer: Lispobj) -> c_int {
+    // SAFETY: only reads the page table and heap headers.
+    unsafe {
+        let page = find_page_index(pointer as *mut c_void);
+        if page >= 0 && (sb_page_type(page) & PAGE_TYPE_MASK as c_int) == PAGE_TYPE_BOXED as c_int {
+            let wordindex = (pointer & (GENCGC_PAGE_BYTES as Lispobj - 1)) >> WORD_SHIFT;
+            return (wordindex < sb_page_words_used(page) as Lispobj
+                && is_header(*(native_pointer(pointer) as *const Lispobj))
+                && make_lispobj(
+                    native_pointer(pointer),
+                    widetag_lowtag[*(native_pointer(pointer) as *const Lispobj)
+                        & WIDETAG_MASK as Lispobj] as u32
+                        & LOWTAG_MASK,
+                ) == pointer) as c_int;
+        }
+        let start = search_all_gc_spaces(pointer as *mut c_void);
+        if !start.is_null() {
+            return crate::immobile_space::properly_tagged_descriptor_p(
+                pointer as *mut c_void,
+                start,
+            ) as c_int;
+        }
+        0
+    }
+}
+
+/// `lisp_component_ptr_from_pc`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lisp_component_ptr_from_pc(pc: *mut c_char) -> *mut Lispobj {
+    // SAFETY: PC is the address passed to the existing search helper.
+    unsafe { component_ptr_from_pc(pc) }
+}
+
+/// `lisp_valid_tagged_pointer_p`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lisp_valid_tagged_pointer_p(pointer: Lispobj) -> c_int {
+    // SAFETY: forwards to the validating predicate.
+    unsafe { valid_tagged_pointer_p(pointer) }
+}
+
+/// `recompute_gen_bytes_allocated`, used by standalone ldb.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn recompute_gen_bytes_allocated() {
+    // SAFETY: called only while the heap and page table are loaded and stable.
+    unsafe {
+        let mut generation = 0;
+        while generation < NUM_GENERATIONS {
+            *((core::ptr::addr_of_mut!(generations) as *mut u8)
+                .add(generation * SIZEOF_GENERATION + OFFSET_GENERATION__BYTES_ALLOCATED)
+                .cast::<usize>()) = 0;
+            generation += 1;
+        }
+        let mut page = 0;
+        while page < next_free_page {
+            let page_gen = sb_page_gen(page) as usize;
+            let slot = (core::ptr::addr_of_mut!(generations) as *mut u8)
+                .add(page_gen * SIZEOF_GENERATION + OFFSET_GENERATION__BYTES_ALLOCATED)
+                .cast::<usize>();
+            *slot += sb_page_bytes_used(page);
+            page += 1;
+        }
+        let mut total = 0usize;
+        generation = 0;
+        while generation < NUM_GENERATIONS {
+            total += *((core::ptr::addr_of_mut!(generations) as *mut u8)
+                .add(generation * SIZEOF_GENERATION + OFFSET_GENERATION__BYTES_ALLOCATED)
+                .cast::<usize>());
+            generation += 1;
+        }
+        bytes_allocated = total;
+    }
+}
+
 /// `scan_finalizers`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scan_finalizers() {
@@ -955,6 +1031,9 @@ unsafe extern "C" {
     fn sb_page_need_to_zero(page: c_int) -> c_int;
     fn sb_set_page_need_to_zero(page: c_int, value: c_int);
     fn sb_page_free_p(page: c_int) -> c_int;
+    fn sb_page_type(page: c_int) -> c_int;
+    fn sb_page_words_used(page: c_int) -> c_int;
+    fn sb_page_bytes_used(page: c_int) -> usize;
     static mut weak_objects: crate::hopscotch::HopscotchTable;
     fn gc_private_cons(car: usize, cdr: usize) -> usize;
     fn gc_private_free(cons: *mut c_void);
@@ -979,6 +1058,9 @@ unsafe extern "C" {
     static mut from_space: c_char;
     static mut new_space: c_char;
     static mut page_table_pages: c_int;
+    static mut next_free_page: c_int;
+    static mut bytes_allocated: usize;
+    static mut generations: [u8; 0];
     static mut weak_pointer_chain: *mut Lispobj;
     static mut weak_vectors: *mut c_void;
 }

@@ -1178,7 +1178,7 @@ fn dynamic_space_highwatermark() -> *mut Lispobj {
     }
 }
 
-fn properly_tagged_descriptor_p(pointer: *mut c_void, start: *mut Lispobj) -> bool {
+pub(crate) fn properly_tagged_descriptor_p(pointer: *mut c_void, start: *mut Lispobj) -> bool {
     // SAFETY: START is an object start.
     unsafe {
         crate::support::is_lisp_pointer(pointer as Lispobj)

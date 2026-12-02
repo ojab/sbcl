@@ -71,6 +71,9 @@ int sb_pinned_p(lispobj obj, int page) { return pinned_p(obj, page); }
 int sb_page_need_to_zero(int page) { return page_need_to_zero(page); }
 void sb_set_page_need_to_zero(int page, int value) { set_page_need_to_zero(page, value); }
 int sb_page_free_p(int page) { return page_free_p(page); }
+int sb_page_type(int page) { return page_table[page].type; }
+int sb_page_words_used(int page) { return page_table[page].words_used_; }
+unsigned long sb_page_bytes_used(int page) { return page_bytes_used(page); }
 void *sb_gc_cons_alloc(sword_t nbytes)
 {
     return gc_general_alloc(cons_region, nbytes, PAGE_TYPE_CONS);

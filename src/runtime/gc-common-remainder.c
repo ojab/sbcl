@@ -1654,43 +1654,6 @@ sword_t scav_code_blob(lispobj *object, lispobj header);
 #define WANT_SCAV_TRANS_SIZE_TABLES
 #include "genesis/gc-tables.h"
 
-/* Used by the debugger to validate possibly bogus pointers before
- * calling MAKE-LISP-OBJ on them.
- *
- * If the debugger constructs places a reference to a non-object
- * into a boxed register, things could end very badly.
- */
-int
-valid_tagged_pointer_p(lispobj pointer)
-{
-    /* We don't have a general way to ask a specific GC implementation
-     * whether 'pointer' is definitely the tagged pointer to an object -
-     * all we have is "search for a containing object" and then a decision
-     * whether pointer is the tagged pointer to that.
-     * But searching is actually too complex an operation for some easy
-     * cases when we could answer the question more simply, e.g. if the alleged
-     * pointer can not possibly be valid because of widetag/lowtag mismatch.
-     * I think it would be legal to start with that test here, because this
-     * function does not accept interior pointers. (Simple-fun pointers are
-     * interior to the containing code, but are properly tagged pointers
-     * to the base of the function to which they point) */
-    page_index_t page = find_page_index((void*)pointer);
-    if (page >= 0 &&
-        (page_table[page].type & PAGE_TYPE_MASK) == PAGE_TYPE_BOXED) {
-        int wordindex = (pointer & (GENCGC_PAGE_BYTES-1)) >> WORD_SHIFT;
-        return (wordindex < page_table[page].words_used_)
-            /* strictly boxed pages can only contain headers and immediates */
-            && is_header(*native_pointer(pointer))
-            && make_lispobj(native_pointer(pointer),
-                            LOWTAG_FOR_WIDETAG(*native_pointer(pointer) & WIDETAG_MASK))
-               == pointer;
-    }
-    lispobj *start = search_all_gc_spaces((void*)pointer);
-    if (start != NULL)
-        return properly_tagged_descriptor_p((void*)pointer, start);
-    return 0;
-}
-
 /* Zero the unused portion of the control stack so that old objects
  * are not kept alive because of uninitialized stack variables. */
 void
@@ -2055,31 +2018,6 @@ int hexdump_and_verify_heap(lispobj* cur_thread_approx_stackptr, int flags)
     }
 #endif
     return verify_heap(cur_thread_approx_stackptr, flags);
-}
-#endif
-
-/* These are do-nothing wrappers for now */
-lispobj *lisp_component_ptr_from_pc(char *pc) {
-    lispobj *result = component_ptr_from_pc(pc);
-    return result;
-}
-int lisp_valid_tagged_pointer_p(lispobj pointer) {
-    int result = valid_tagged_pointer_p(pointer);
-    return result;
-}
-
-#ifdef LISP_FEATURE_GENERATIONAL
-// For the standalone ldb monitor
-void recompute_gen_bytes_allocated() {
-    page_index_t page;
-    int gen;
-    for (gen=0; gen<NUM_GENERATIONS; ++gen)
-        generations[gen].bytes_allocated = 0;
-    for (page=0; page<next_free_page; ++page)
-        generations[page_table[page].gen].bytes_allocated += page_bytes_used(page);
-    bytes_allocated = 0;
-    for (gen=0; gen<NUM_GENERATIONS; ++gen)
-        bytes_allocated += generations[gen].bytes_allocated;
 }
 #endif
 

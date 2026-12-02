@@ -709,6 +709,8 @@ int main(void)
            (unsigned long)THREAD_CSP_PAGE_SIZE);
     printf("#define RUST_HEAP_EXHAUSTED_ERROR_FNAME_INDEX %d\n",
            HEAP_EXHAUSTED_ERROR_fname_index);
+    printf("#define RUST_PAGE_TYPE_BOXED %d\n", PAGE_TYPE_BOXED);
+    printf("#define RUST_WORD_SHIFT %d\n", WORD_SHIFT);
     printf("#define RUST_SUB_GC_FNAME_INDEX %d\n", SUB_GC_fname_index);
     printf("#define RUST_POST_GC_FNAME_INDEX %d\n", POST_GC_fname_index);
 
