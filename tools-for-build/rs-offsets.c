@@ -463,6 +463,15 @@ int main(void)
     OFFSET(weak_pointer, value);
     printf("#define RUST_LFLIST_NODE_LAYOUT_ID %d\n", LFLIST_NODE_LAYOUT_ID);
     printf("#define RUST_PAGE_TYPE_UNBOXED %d\n", PAGE_TYPE_UNBOXED);
+    printf("#define RUST_FINALIZER_STORE_VALUE_OFFSET %lu\n",
+           (unsigned long)((lispobj)FINALIZER_STORE - LOWTAG_MASK - STATIC_SPACE_START
+                           + offsetof(struct symbol, value)));
+    printf("#define RUST_FINALIZER_REHASHLIST_VALUE_OFFSET %lu\n",
+           (unsigned long)((lispobj)FINALIZER_REHASHLIST - LOWTAG_MASK - STATIC_SPACE_START
+                           + offsetof(struct symbol, value)));
+    printf("#define RUST_FINALIZERS_TRIGGERED_VALUE_OFFSET %lu\n",
+           (unsigned long)((lispobj)FINALIZERS_TRIGGERED - LOWTAG_MASK - STATIC_SPACE_START
+                           + offsetof(struct symbol, value)));
     printf("#define RUST_LINKAGE_NAME_MAP_VALUE_OFFSET %lu\n",
            (unsigned long)((lispobj)LINKAGE_NAME_MAP - LOWTAG_MASK - STATIC_SPACE_START
                            + offsetof(struct symbol, value)));
@@ -675,6 +684,9 @@ int main(void)
     OFFSET(solist_node, _node_next);
     OFFSET(solist_node, node_hash);
     OFFSET(solist_node, so_key);
+    OFFSET(solist_node, so_data);
+    OFFSET(split_ordered_list, head);
+    OFFSET(split_ordered_list, uw_count);
     OFFSET(split_ordered_list, bins);
     /* LFLIST_TAIL_ATOM is static-space-relative, so emit the offset. */
     printf("#define RUST_LFLIST_TAIL_ATOM_OFFSET %lu\n",

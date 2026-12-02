@@ -16,20 +16,249 @@
 use core::ffi::{c_char, c_int, c_void};
 
 use crate::offsets::{
-    CODE_SLOTS_PER_SIMPLE_FUN, LINKAGE_NAME_MAP_VALUE_OFFSET, OFFSET_CODE__DEBUG_INFO,
-    OFFSET_COMPILED_DEBUG_INFO__REST, OFFSET_VECTOR__DATA, OFFSET_VECTOR__LENGTH_,
+    CODE_SLOTS_PER_SIMPLE_FUN, FINALIZERS_TRIGGERED_VALUE_OFFSET,
+    FINALIZER_REHASHLIST_VALUE_OFFSET, FINALIZER_STORE_VALUE_OFFSET,
+    LFLIST_TAIL_ATOM_OFFSET, LINKAGE_NAME_MAP_VALUE_OFFSET, OFFSET_ALLOC_REGION__END_ADDR,
+    OFFSET_ALLOC_REGION__FREE_POINTER, OFFSET_ALLOC_REGION__START_ADDR, OFFSET_CODE__DEBUG_INFO,
+    OFFSET_COMPILED_DEBUG_INFO__REST, OFFSET_SOLIST_NODE___NODE_NEXT,
+    OFFSET_SOLIST_NODE__NODE_HASH, OFFSET_SOLIST_NODE__SO_DATA, OFFSET_SOLIST_NODE__SO_KEY,
+    OFFSET_SPLIT_ORDERED_LIST__HEAD, OFFSET_SPLIT_ORDERED_LIST__UW_COUNT, OFFSET_VECTOR__DATA,
+    OFFSET_VECTOR__LENGTH_, PAGE_TYPE_CONS, SIZEOF_ALLOC_REGION,
 };
 use crate::genesis::N_FIXNUM_TAG_BITS;
 use crate::support::{
-    Lispobj, N_WORD_BYTES, fixnum_value, header_widetag, lose, native_pointer, nil,
-    object_size, widetag_of,
+    Lispobj, N_WORD_BYTES, fixnum_value, fixnump, forwarding_pointer_p,
+    forwarding_pointer_value, gc_assert, header_widetag, immobile_space_p, lose, native_pointer,
+    nil, object_size, widetag_of,
 };
+
+fn compacting_p() -> bool {
+    // SAFETY: plain global.
+    unsafe { from_space >= 0 }
+}
+
+fn find_page_index(addr: *mut c_void) -> c_int {
+    // SAFETY: plain globals.
+    unsafe {
+        let addr = addr as usize;
+        if addr >= crate::globals::DYNAMIC_SPACE_START {
+            let index =
+                (addr - crate::globals::DYNAMIC_SPACE_START) / crate::genesis::GENCGC_PAGE_BYTES as usize;
+            if index < page_table_pages as usize {
+                return index as c_int;
+            }
+        }
+        -1
+    }
+}
+
+fn compute_lispobj(base: *const Lispobj) -> Lispobj {
+    // SAFETY: BASE points at a header.
+    unsafe {
+        base as Lispobj
+            | (widetag_lowtag[*base & 0xff] as Lispobj & 0xf)
+    }
+}
+
+unsafe fn base_pointer(ptr: Lispobj) -> *mut Lispobj {
+    // SAFETY: PTR is a Lisp pointer.
+    unsafe {
+        let base = native_pointer(ptr) as *mut Lispobj;
+        if widetag_of(base.cast()) == crate::genesis::SIMPLE_FUN_WIDETAG {
+            let header = (*base) as u32;
+            base.sub((header >> 8) as usize)
+        } else {
+            base
+        }
+    }
+}
+
+unsafe fn pointee_alive(pointer: Lispobj) -> bool {
+    // SAFETY: the heap is live.
+    unsafe {
+        let page = find_page_index(pointer as *mut c_void);
+        if page >= 0 {
+            return sb_page_gen(page) != from_space as c_int
+                || forwarding_pointer_p(native_pointer(pointer))
+                || sb_pinned_p(pointer, page) != 0;
+        }
+        if immobile_space_p(pointer) {
+            return ((*base_pointer(pointer) >> 24) & 0x1f) as c_int != from_space as c_int;
+        }
+        true
+    }
+}
+
+unsafe fn alloc_cons() -> *mut Lispobj {
+    // SAFETY: GC allocation is active.
+    unsafe {
+        let region = core::ptr::addr_of_mut!(gc_alloc_region)
+            .add(5 * SIZEOF_ALLOC_REGION)
+            .cast::<c_void>();
+        let free = (region as *mut u8)
+            .add(OFFSET_ALLOC_REGION__FREE_POINTER)
+            .cast::<*mut u8>()
+            .read();
+        let end = (region as *mut u8)
+            .add(OFFSET_ALLOC_REGION__END_ADDR)
+            .cast::<*mut u8>()
+            .read();
+        let nbytes = 2 * N_WORD_BYTES;
+        let new_free = free.add(nbytes);
+        if new_free <= end {
+            (region as *mut u8)
+                .add(OFFSET_ALLOC_REGION__FREE_POINTER)
+                .cast::<*mut u8>()
+                .write(new_free);
+            free.cast()
+        } else {
+            collector_alloc_fallback(region, nbytes as isize, PAGE_TYPE_CONS as c_int).cast()
+        }
+    }
+}
+
+unsafe fn push_in_ordinary_list(list_holder: usize, element: Lispobj) {
+    // SAFETY: the list holder is a static symbol value slot.
+    unsafe {
+        let cons = alloc_cons();
+        *cons = element;
+        let slot = (crate::globals::STATIC_SPACE_START + list_holder) as *mut Lispobj;
+        let old = *slot;
+        *cons.add(1) = old;
+        let new = cons as Lispobj | crate::genesis::LIST_POINTER_LOWTAG as Lispobj;
+        let atomic = core::sync::atomic::AtomicUsize::from_ptr(slot);
+        let actual = atomic.compare_exchange(
+            old,
+            new,
+            core::sync::atomic::Ordering::SeqCst,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        gc_assert(actual.is_ok(), b"finalizer list CAS failed\0");
+        if !compacting_p() {
+            gc_mark_obj_no_enq(new);
+        }
+    }
+}
+
+unsafe fn push_in_alist(list_holder: usize, key: Lispobj, val: Lispobj) {
+    // SAFETY: as for push_in_ordinary_list.
+    unsafe {
+        let cons = alloc_cons();
+        *cons = key;
+        *cons.add(1) = val;
+        let pair = cons as Lispobj | crate::genesis::LIST_POINTER_LOWTAG as Lispobj;
+        if !compacting_p() {
+            gc_mark_obj_no_enq(pair);
+        }
+        push_in_ordinary_list(list_holder, pair);
+    }
+}
+
+unsafe fn obj_alivep(obj_base: *mut Lispobj) -> bool {
+    // SAFETY: OBJ_BASE points at an object.
+    unsafe {
+        let obj = compute_lispobj(obj_base);
+        if compacting_p() {
+            pointee_alive(obj)
+        } else {
+            fullcgc_lispobj_livep(obj)
+        }
+    }
+}
+
+/// `scan_finalizers`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scan_finalizers() {
+    // SAFETY: the world is stopped.
+    unsafe {
+        let store = *((crate::globals::STATIC_SPACE_START + FINALIZER_STORE_VALUE_OFFSET)
+            as *const Lispobj);
+        gc_assert(
+            (store & 0xf) == crate::genesis::INSTANCE_POINTER_LOWTAG as Lispobj,
+            b"finalizer store is not an instance\0",
+        );
+        let solist = native_pointer(store);
+        let head = (solist.add(OFFSET_SPLIT_ORDERED_LIST__HEAD) as *const Lispobj).read_unaligned();
+        let mut node = (native_pointer(head).add(OFFSET_SOLIST_NODE___NODE_NEXT)
+            as *const Lispobj)
+            .read_unaligned();
+        let tail = crate::globals::STATIC_SPACE_START + LFLIST_TAIL_ATOM_OFFSET;
+        while node != tail {
+            let this = (node - crate::genesis::INSTANCE_POINTER_LOWTAG as Lispobj) as *mut u8;
+            let next = (this.add(OFFSET_SOLIST_NODE___NODE_NEXT) as *const Lispobj)
+                .read_unaligned();
+            if fixnump(next) {
+                let hash = (this.add(OFFSET_SOLIST_NODE__NODE_HASH) as *const Lispobj)
+                    .read_unaligned();
+                gc_assert(hash & 2 != 0, b"deleted dummy node\0");
+                node = next | crate::genesis::INSTANCE_POINTER_LOWTAG as Lispobj;
+                continue;
+            }
+            let hash = (this.add(OFFSET_SOLIST_NODE__NODE_HASH) as *const Lispobj)
+                .read_unaligned();
+            if hash & 2 == 0 {
+                // dummy node
+            } else {
+                let key_base = (this.add(OFFSET_SOLIST_NODE__SO_KEY) as *const Lispobj)
+                    .read_unaligned() as *mut Lispobj;
+                let data = (this.add(OFFSET_SOLIST_NODE__SO_DATA) as *const Lispobj)
+                    .read_unaligned();
+                if forwarding_pointer_p(key_base.cast()) {
+                    push_in_alist(
+                        FINALIZER_REHASHLIST_VALUE_OFFSET,
+                        forwarding_pointer_value(key_base.cast()),
+                        data,
+                    );
+                    (this.add(OFFSET_SOLIST_NODE___NODE_NEXT) as *mut Lispobj).write_unaligned(
+                        next & !(crate::genesis::LOWTAG_MASK as Lispobj),
+                    );
+                    let count = solist.add(OFFSET_SPLIT_ORDERED_LIST__UW_COUNT)
+                        as *mut Lispobj;
+                    count.write_unaligned(count.read_unaligned() - 1);
+                } else if !obj_alivep(key_base) {
+                    push_in_ordinary_list(FINALIZERS_TRIGGERED_VALUE_OFFSET, data);
+                    (this.add(OFFSET_SOLIST_NODE___NODE_NEXT) as *mut Lispobj).write_unaligned(
+                        next & !(crate::genesis::LOWTAG_MASK as Lispobj),
+                    );
+                    let count = solist.add(OFFSET_SPLIT_ORDERED_LIST__UW_COUNT)
+                        as *mut Lispobj;
+                    count.write_unaligned(count.read_unaligned() - 1);
+                }
+            }
+            node = next;
+        }
+        let region = core::ptr::addr_of_mut!(gc_alloc_region)
+            .add(5 * SIZEOF_ALLOC_REGION)
+            .cast::<c_void>();
+        if (region as *const u8)
+            .add(OFFSET_ALLOC_REGION__START_ADDR)
+            .cast::<Lispobj>()
+            .read()
+            != 0
+        {
+            gc_close_region(region, PAGE_TYPE_CONS as c_int);
+        }
+    }
+}
 
 const REMSET_GLOBAL_MAX: usize = 20000;
 
 unsafe extern "C" {
     fn search_all_gc_spaces(ptr: *mut c_void) -> *mut Lispobj;
+    fn gc_mark_obj_no_enq(thing: Lispobj);
+    fn fullcgc_lispobj_livep(thing: Lispobj) -> bool;
+    fn collector_alloc_fallback(
+        region: *mut c_void,
+        nbytes: isize,
+        page_type: c_int,
+    ) -> *mut c_void;
+    fn gc_close_region(region: *mut c_void, page_type: c_int);
+    fn sb_page_gen(page: c_int) -> c_int;
+    fn sb_pinned_p(obj: Lispobj, page: c_int) -> c_int;
     static widetag_lowtag: [u8; 256];
+    static mut gc_alloc_region: u8;
+    static mut from_space: c_char;
+    static mut page_table_pages: c_int;
 }
 
 fn is_header(word: Lispobj) -> bool {

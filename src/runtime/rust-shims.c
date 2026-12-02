@@ -67,6 +67,7 @@ unsigned long sb_alt_stack_size(void)
 #include "immobile-space.h"
 #include "gc.h"
 int sb_page_gen(int page) { return page_table[page].gen; }
+int sb_pinned_p(lispobj obj, int page) { return pinned_p(obj, page); }
 #endif
 
 #if defined(LISP_FEATURE_SB_THREAD) && defined(LISP_FEATURE_GCC_TLS) \
