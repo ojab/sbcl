@@ -92,6 +92,13 @@ static sword_t (*scav_ptr[4])(lispobj *where, lispobj object); /* forward decl *
 #define PTR_SCAVTAB_INDEX(ptr) ((uint32_t)ptr>>(N_LOWTAG_BITS-2))&3
 #endif
 
+/* Rust calls through this accessor because scav_ptr is static. */
+sword_t sb_scav_ptr(unsigned index, lispobj *where, lispobj object)
+{
+    return scav_ptr[index](where, object);
+}
+void scav1(lispobj*, lispobj);
+
 /* Fixup the pointer in 'object' which is stored at *addr.
  * That is, rewrite *addr if (and only if) 'object' got moved.
  *
@@ -104,59 +111,6 @@ static sword_t (*scav_ptr[4])(lispobj *where, lispobj object); /* forward decl *
  * - With 64-bit words, is_lisp_pointer(object) is false when addr
  *   contains FORWARDING_HEADER, so this function won't get called.
  */
-static inline void scav1(lispobj* addr, lispobj object)
-{
-#ifdef LISP_FEATURE_CHENEYGC
-    if (from_space_p(object)) {
-        if (forwarding_pointer_p(native_pointer(object)))
-            *addr = forwarding_pointer_value(native_pointer(object));
-        else
-            scav_ptr[PTR_SCAVTAB_INDEX(object)](addr, object);
-    }
-#else
-    /* In theory we can test forwarding_pointer_p on anything, but it's probably
-     * better to avoid reading more memory than needed. Hence the pre-check
-     * for a from_space object. But, rather than call from_space_p() which always
-     * checks for object pinning, it's a performance boost to treat from_space_p()
-     * as a leaky abstraction - reading one word at *native_pointer(object) is easier
-     * than looking in a hashset, and 9 times out of 10 times we need to read it anyway.
-     * And if the object was already forwarded, we never need pinned_p.
-     *
-     * Based on some instrumentation added to this function, I determined
-     * that it makes sense to read the 'gen' even if find_page_index() returns -1,
-     * because approximately 25% of all calls to scav1() *do* find that the object
-     * is in from_space. The guard condition on page_index is not needed
-     * because it is legal to access page_table at index -1.
-     * Therefore, when the object is in from_space, we incur one fewer branch */
-
-    __attribute__((unused)) page_index_t page = find_page_index((void*)object);
-#ifndef LISP_FEATURE_MARK_REGION_GC
-    if (page_table[page].gen == from_space) {
-#else
-      /* The incremental compactor only calls scavenge (then scav1) with
-       * pointers of the right generation. */
-      {
-#endif
-            if (forwarding_pointer_p(native_pointer(object)))
-                *addr = forwarding_pointer_value(native_pointer(object));
-            else if (!pinned_p(object, page))
-                scav_ptr[PTR_SCAVTAB_INDEX(object)](addr, object);
-    }
-#ifdef LISP_FEATURE_IMMOBILE_SPACE
-    // Test immobile_space_p() only if object was definitely not in dynamic space
-    else if (page < 0 && immobile_space_p(object)) {
-        lispobj *ptr = base_pointer(object);
-        if (immobile_obj_gen_bits(ptr) == from_space)
-            enliven_immobile_obj(ptr, 1);
-    }
-#endif
-#if (N_WORD_BITS == 32) && defined(LISP_FEATURE_GENERATIONAL)
-    else if (object == FORWARDING_HEADER)
-          lose("unexpected forwarding pointer in scavenge @ %p", addr);
-#endif
-#endif
-}
-
 //// General boxed object scav/trans/size functions
 
 #define DEF_SCAV_BOXED(suffix, sizer) \
@@ -172,16 +126,6 @@ DEF_SCAV_BOXED(short_boxed, SHORT_BOXED_NWORDS)
 static lispobj trans_boxed(lispobj object) {
     return gc_copy_object(object, 1 + BOXED_NWORDS(*native_pointer(object)),
                           boxed_region, PAGE_TYPE_BOXED);
-}
-
-inline void gc_scav_pair(lispobj where[2])
-{
-    lispobj object = where[0];
-    if (is_lisp_pointer(object))
-        scav1(where, object);
-    object = where[1];
-    if (is_lisp_pointer(object))
-        scav1(where+1, object);
 }
 
 static sword_t scav_lose(lispobj *where, lispobj object)
@@ -231,87 +175,6 @@ void heap_scavenge(lispobj *start, lispobj *end)
     if (object_ptr != end)
         lose("heap_scavenge failure: Final object pointer %p, start %p, end %p",
              object_ptr, start, end);
-}
-
-// Scavenge a block of memory from 'start' extending for 'n_words'
-// that must not contain any object headers.
-sword_t scavenge(lispobj *start, sword_t n_words)
-{
-#ifdef LISP_FEATURE_GENCGC
-    gc_dcheck(compacting_p());
-#endif
-    lispobj *end = start + n_words;
-    lispobj *object_ptr;
-    for (object_ptr = start; object_ptr < end; object_ptr++) {
-        lispobj object = *object_ptr;
-        if (is_lisp_pointer(object)) scav1(object_ptr, object);
-    }
-    return n_words;
-}
-
-/* Fix pointers in a range of memory from 'start' to 'end' where no raw words
- * are allowed. Object headers and immediates are ignored, except that:
- *   - compact instance headers fix the layout
- *   - filler_widetag causes skipping of its payload.
- * Recompute 'dirty' and return the new value as the logical OR of its initial
- * value (determined by whether the card is sticky-marked) and whether
- * any old->young pointer is seen.
- *
- * In case of card-spanning objects, the 'start' and 'end' parameters might not
- * exactly delimit objects boundaries. */
-int descriptors_scavenge(lispobj *start, lispobj* end,
-                         generation_index_t gen, int dirty)
-{
-    lispobj *where;
-    for (where = start; where < end; where++) {
-        lispobj ptr = *where;
-        int pointee_gen = 8;
-        // Nothing in the root set is forwardable. When I forgot to handle fillers,
-        // this assertion failed often, because we'd try to process old garbage.
-        gc_dcheck(ptr != 1);
-        if (is_lisp_pointer(ptr)) {
-            // A mostly copy-and-paste from scav1()
-            page_index_t page = find_page_index((void*)ptr);
-            if (page >= 0) { // Avoid falling into immobile_space_p if 'ptr' is to dynamic space
-                pointee_gen = page_table[page].gen;
-                if (pointee_gen == from_space) {
-                    pointee_gen = new_space;
-                    if (forwarding_pointer_p(native_pointer(ptr))) {
-                        *where = forwarding_pointer_value(native_pointer(ptr));
-                    } else if (!pinned_p(ptr, page)) {
-                        scav_ptr[PTR_SCAVTAB_INDEX(ptr)](where, ptr);
-                    }
-                }
-            }
-#ifdef LISP_FEATURE_IMMOBILE_SPACE
-            // do this only if object is definitely not in dynamic space.
-            else if (immobile_space_p(ptr)) {
-              immobile_obj: ;
-                lispobj *base = base_pointer(ptr);
-                int genbits = immobile_obj_gen_bits(base);
-                // The VISITED bit is masked out. Don't re-enliven visited.
-                // (VISITED = black in the traditional tri-color marking scheme)
-                pointee_gen = genbits & 0xf;
-                if (pointee_gen == from_space) pointee_gen = new_space;
-                if (genbits == from_space) enliven_immobile_obj(base, 1);
-            }
-#endif
-        }
-#ifdef LISP_FEATURE_IMMOBILE_SPACE
-        else if (instanceoid_widetag_p(ptr & WIDETAG_MASK) && ((ptr >>= 32) != 0))
-            goto immobile_obj;
-#endif
-        else {
-            // Advancing by the filler payload count (= total - 1) causes 'where' to
-            // align exactly to the next object after the loop steps by 1 as usual.
-            if (header_widetag(ptr) == FILLER_WIDETAG)
-                where += filler_total_nwords(ptr)-1;
-            continue;
-        }
-        // Dear lord, I hate the numbering scheme with SCRATCH_GENERATION higher than everything
-        if (pointee_gen < gen || pointee_gen == (1+PSEUDO_STATIC_GENERATION)) dirty = 1;
-    }
-    return dirty;
 }
 
 /* If 'fun' is provided, then call it on each livened object,

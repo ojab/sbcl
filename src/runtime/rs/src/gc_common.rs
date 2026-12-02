@@ -38,15 +38,15 @@ use crate::offsets::{
     WEAK_VECTOR_VISITED_BIT,
 };
 use crate::genesis::{
-    GENCGC_PAGE_BYTES, INSTANCE_POINTER_LOWTAG, LIST_POINTER_LOWTAG, LOWTAG_MASK, N_FIXNUM_TAG_BITS,
-    OTHER_POINTER_LOWTAG,
+    FILLER_WIDETAG, GENCGC_PAGE_BYTES, INSTANCE_POINTER_LOWTAG, LIST_POINTER_LOWTAG,
+    LOWTAG_MASK, N_FIXNUM_TAG_BITS, N_LOWTAG_BITS, OTHER_POINTER_LOWTAG,
     PSEUDO_STATIC_GENERATION,
     SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG, SIMPLE_BASE_STRING_WIDETAG,
     SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, UNBOUND_MARKER_WIDETAG,
     WEAK_POINTER_WIDETAG, WIDETAG_MASK,
 };
 use crate::support::{
-    Lispobj, N_WORD_BYTES, fixnum_value, fixnump, forwarding_pointer_p, lisp_t,
+    Lispobj, N_WORD_BYTES, fixnum_value, fixnump, forwarding_pointer_p, instanceoid_widetag_p, lisp_t,
     forwarding_pointer_value, gc_assert, header_widetag, immobile_space_p, is_lisp_pointer, lose,
     native_pointer, nil, object_size, widetag_of,
 };
@@ -920,6 +920,130 @@ pub unsafe extern "C" fn finalizer_thread_stop() {
     }
 }
 
+/// `scav1`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav1(addr: *mut Lispobj, object: Lispobj) {
+    // SAFETY: ADDR points at a slot containing OBJECT.
+    unsafe {
+        let page = find_page_index(object as *mut c_void);
+        if sb_page_gen(page) as c_int == from_space as c_int {
+            if forwarding_pointer_p(native_pointer(object)) {
+                *addr = forwarding_pointer_value(native_pointer(object));
+            } else if sb_pinned_p(object, page) == 0 {
+                let index = ((object >> (N_LOWTAG_BITS - 2)) & 3) as u32;
+                sb_scav_ptr(index, addr, object);
+            }
+        } else if page < 0 && immobile_space_p(object) {
+            let ptr = base_pointer(object);
+            if ((*ptr >> 24) & 0x1f) as c_int == from_space as c_int {
+                enliven_immobile_obj(ptr, 1);
+            }
+        }
+    }
+}
+
+/// `scavenge`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scavenge(start: *mut Lispobj, n_words: isize) -> isize {
+    // SAFETY: [START, START+NWORDS) is a boxed heap region.
+    unsafe {
+        let mut i = 0;
+        while i < n_words {
+            let object = *start.add(i as usize);
+            if is_lisp_pointer(object) {
+                scav1(start.add(i as usize), object);
+            }
+            i += 1;
+        }
+        n_words
+    }
+}
+
+/// `gc_scav_pair`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_scav_pair(where_: *mut Lispobj) {
+    // SAFETY: WHERE points at a cons cell.
+    unsafe {
+        let key = *where_;
+        if is_lisp_pointer(key) {
+            scav1(where_, key);
+        }
+        let value = *where_.add(1);
+        if is_lisp_pointer(value) {
+            scav1(where_.add(1), value);
+        }
+    }
+}
+
+unsafe fn scavenge_immobile_descriptor(ptr: Lispobj) -> c_int {
+    // SAFETY: PTR is a tagged immobile-space object.
+    unsafe {
+        let base = base_pointer(ptr);
+        let genbits = ((*base >> 24) & 0x1f) as c_int;
+        let mut pointee_gen = genbits & 0xf;
+        if pointee_gen == from_space as c_int {
+            pointee_gen = new_space as c_int;
+        }
+        if genbits == from_space as c_int {
+            enliven_immobile_obj(base, 1);
+        }
+        pointee_gen
+    }
+}
+
+/// `descriptors_scavenge`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn descriptors_scavenge(
+    start: *mut Lispobj,
+    end: *mut Lispobj,
+    generation: c_char,
+    mut dirty: c_int,
+) -> c_int {
+    // SAFETY: [START, END) is a boxed root range.
+    unsafe {
+        let mut where_ = start;
+        while where_ < end {
+            let mut ptr = *where_;
+            let mut pointee_gen = 8;
+            if is_lisp_pointer(ptr) {
+                let page = find_page_index(ptr as *mut c_void);
+                if page >= 0 {
+                    pointee_gen = sb_page_gen(page);
+                    if pointee_gen == from_space as c_int {
+                        pointee_gen = new_space as c_int;
+                        if forwarding_pointer_p(native_pointer(ptr)) {
+                            *where_ = forwarding_pointer_value(native_pointer(ptr));
+                        } else if sb_pinned_p(ptr, page) == 0 {
+                            let index = ((ptr >> (N_LOWTAG_BITS - 2)) & 3) as u32;
+                            sb_scav_ptr(index, where_, ptr);
+                        }
+                    }
+                } else if immobile_space_p(ptr) {
+                    pointee_gen = scavenge_immobile_descriptor(ptr);
+                }
+            } else if instanceoid_widetag_p((ptr & WIDETAG_MASK as Lispobj) as u32) {
+                ptr >>= 32;
+                if ptr != 0 {
+                    pointee_gen = scavenge_immobile_descriptor(ptr);
+                }
+            } else {
+                if header_widetag(ptr) == FILLER_WIDETAG {
+                    where_ = where_.add((ptr >> 32) - 1);
+                }
+                where_ = where_.add(1);
+                continue;
+            }
+            if pointee_gen < generation as c_int
+                || pointee_gen == 1 + PSEUDO_STATIC_GENERATION as c_int
+            {
+                dirty = 1;
+            }
+            where_ = where_.add(1);
+        }
+        dirty
+    }
+}
+
 /// `gc_common_init`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_common_init() {
@@ -1136,11 +1260,12 @@ unsafe extern "C" {
     static mut weak_objects: crate::hopscotch::HopscotchTable;
     fn gc_private_cons(car: usize, cdr: usize) -> usize;
     fn gc_private_free(cons: *mut c_void);
-    fn scavenge(start: *mut Lispobj, n_words: isize) -> isize;
     fn sb_gc_cons_alloc(nbytes: isize) -> *mut c_void;
     fn sb_notice_pointer_store(base: *mut c_void, slot: *mut c_void);
     fn sb_ensure_non_ptr_word_writable(addr: *mut c_void);
     fn sb_ensure_cons_region_closed();
+    fn sb_scav_ptr(index: u32, where_: *mut Lispobj, object: Lispobj) -> isize;
+    fn enliven_immobile_obj(ptr: *mut Lispobj, rescan: c_int);
     fn sb_current_thread() -> *mut c_void;
     fn fake_foreign_function_call(context: *mut c_void);
     fn undo_fake_foreign_function_call(context: *mut c_void);
