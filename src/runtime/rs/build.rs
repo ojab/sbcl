@@ -126,6 +126,86 @@ fn render_pairs(pairs: &[(u32, u32)]) -> String {
         .join(", ")
 }
 
+fn gc_table_entries(text: &str, marker: &str, len: usize) -> Vec<String> {
+    let start = text
+        .find(marker)
+        .unwrap_or_else(|| panic!("{marker} not found in gc-tables.h"));
+    let brace = text[start..].find('{').unwrap() + start;
+    let end = text[brace..].find("};").unwrap() + brace;
+    let entries: Vec<String> = text[brace + 1..end]
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    assert_eq!(entries.len(), len, "{marker} entry count");
+    entries
+}
+
+fn emit_gc_tables() {
+    const TABLES: &str = "../genesis/gc-tables.h";
+    let text = fs::read_to_string(TABLES).unwrap_or_else(|e| {
+        panic!("cannot read {TABLES}: {e}; genesis must run before cargo")
+    });
+    println!("cargo:rerun-if-changed={TABLES}");
+    let mut out = String::from(
+        "unsafe extern \"C\" { fn scav_code_blob(where_: *mut Lispobj, object: Lispobj) -> isize; }\n\
+         type ScavFn = Option<unsafe extern \"C\" fn(*mut Lispobj, Lispobj) -> isize>;\n\
+         type SizeFn = Option<unsafe extern \"C\" fn(*mut Lispobj) -> isize>;\n\
+         type TransFn = Option<unsafe extern \"C\" fn(Lispobj) -> Lispobj>;\n",
+    );
+    let emit = |out: &mut String, name: &str, ty: &str, text: &str, marker: &str, len: usize| {
+        out.push_str(&format!(
+            "#[unsafe(no_mangle)]\n#[allow(non_upper_case_globals, dead_code)]\npub static {name}: [{ty}; {len}] = [\n"
+        ));
+        for entry in gc_table_entries(text, marker, len) {
+            let val = match entry.as_str() {
+                "scav_code_blob" => "Some(scav_code_blob)".to_string(),
+                "size_pointer" | "size_immediate" => "None".to_string(),
+                _ => format!("Some(crate::gc_common::{entry})"),
+            };
+            out.push_str(&format!("    {val},\n"));
+        }
+        out.push_str("];\n");
+    };
+    emit(&mut out, "scavtab", "ScavFn", &text, "scavtab[256]", 256);
+    emit(&mut out, "scav_ptr", "ScavFn", &text, "scav_ptr[4]", 4);
+    emit(&mut out, "transother", "TransFn", &text, "transother[64]", 64);
+    emit(&mut out, "sizetab", "SizeFn", &text, "sizetab[256]", 256);
+    out.push_str("#[unsafe(no_mangle)]\n#[allow(non_upper_case_globals, dead_code)]\npub static sized_widetag: [bool; 256] = [\n");
+    for entry in gc_table_entries(&text, "sizetab[256]", 256) {
+        out.push_str(if entry == "size_lose" { "    false,\n" } else { "    true,\n" });
+    }
+    out.push_str("];\n");
+    let wt_start = text
+        .find("unsigned char widetag_lowtag[256]")
+        .expect("widetag_lowtag table");
+    let wt_brace = text[wt_start..].find('{').unwrap() + wt_start;
+    let wt_end = text[wt_brace..].find("};").unwrap() + wt_brace;
+    let wt: Vec<u8> = text[wt_brace + 1..wt_end]
+        .split(',')
+        .filter_map(|v| {
+            let v = v.trim();
+            if let Some(hex) = v.strip_prefix("0x") {
+                u8::from_str_radix(hex, 16).ok()
+            } else {
+                v.parse().ok()
+            }
+        })
+        .collect();
+    assert_eq!(wt.len(), 256, "widetag_lowtag entry count");
+    out.push_str("#[unsafe(no_mangle)]\npub static widetag_lowtag: [u8; 256] = [\n");
+    for v in wt {
+        out.push_str(&format!("    {v},\n"));
+    }
+    out.push_str("];\n");
+    fs::write(
+        Path::new(&env::var("OUT_DIR").unwrap()).join("gc_tables.rs"),
+        out,
+    )
+    .unwrap();
+}
+
 fn offsets_module(text: &str) -> String {
     let mut out = String::new();
     for line in text.lines() {
@@ -403,6 +483,8 @@ fn main() {
         offsets_module(&offsets),
     )
     .unwrap();
+
+    emit_gc_tables();
 
     for feature in [
         "LISP_FEATURE_GENERATIONAL",

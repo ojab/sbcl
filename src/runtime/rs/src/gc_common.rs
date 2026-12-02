@@ -58,6 +58,8 @@ use crate::genesis::{
     SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, UNBOUND_MARKER_WIDETAG,
     WEAK_POINTER_WIDETAG, WIDETAG_MASK,
 };
+include!(concat!(env!("OUT_DIR"), "/gc_tables.rs"));
+
 use crate::support::{
     Lispobj, N_WORD_BYTES, fixnum_value, fixnump, forwarding_pointer_p, instanceoid_widetag_p, lisp_t,
     forwarding_pointer_value, gc_assert, header_widetag, immobile_space_p, is_lisp_pointer, lose,
@@ -944,7 +946,7 @@ pub unsafe extern "C" fn scav1(addr: *mut Lispobj, object: Lispobj) {
                 *addr = forwarding_pointer_value(native_pointer(object));
             } else if sb_pinned_p(object, page) == 0 {
                 let index = ((object >> (N_LOWTAG_BITS - 2)) & 3) as u32;
-                sb_scav_ptr(index, addr, object);
+                scav_ptr[index as usize].unwrap()(addr, object);
             }
         } else if page < 0 && immobile_space_p(object) {
             let ptr = base_pointer(object);
@@ -1063,7 +1065,7 @@ pub unsafe extern "C" fn heap_scavenge(start: *mut Lispobj, end: *mut Lispobj) {
             if ((object & LOWTAG_MASK as Lispobj) & 3)
                 == OTHER_IMMEDIATE_0_LOWTAG as Lispobj
             {
-                let nwords = sb_scavtab_call(header_widetag(object), object_ptr, object);
+                let nwords = scavtab[header_widetag(object) as usize].unwrap()(object_ptr, object);
                 object_ptr = object_ptr.add(nwords as usize);
             } else {
                 gc_scav_pair(object_ptr);
@@ -1124,7 +1126,7 @@ pub unsafe extern "C" fn descriptors_scavenge(
                             *where_ = forwarding_pointer_value(native_pointer(ptr));
                         } else if sb_pinned_p(ptr, page) == 0 {
                             let index = ((ptr >> (N_LOWTAG_BITS - 2)) & 3) as u32;
-                            sb_scav_ptr(index, where_, ptr);
+                            scav_ptr[index as usize].unwrap()(where_, ptr);
                         }
                     }
                 } else if immobile_space_p(ptr) {
@@ -1749,7 +1751,7 @@ pub unsafe extern "C" fn scav_other_pointer(where_: *mut Lispobj, object: Lispob
         let first_pointer = (object - OTHER_POINTER_LOWTAG as Lispobj) as *mut Lispobj;
         let tag = widetag_of(first_pointer as *const u8);
         let index = if tag & 3 == 1 { tag >> 2 } else { 0 };
-        let copy = sb_transother_call(index, object);
+        let copy = transother[index as usize].unwrap()(object);
         if copy != object {
             crate::support::set_forwarding_pointer(first_pointer as *mut u8, copy);
             *where_ = copy;
@@ -2155,6 +2157,12 @@ pub unsafe extern "C" fn scav_instance_pointer(where_: *mut Lispobj, object: Lis
     }
 }
 
+/// `sized_widetag_p`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sized_widetag_p(widetag: u8) -> bool {
+    sized_widetag[widetag as usize]
+}
+
 /// `gc_common_init`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_common_init() {
@@ -2374,8 +2382,6 @@ unsafe extern "C" {
     fn sb_notice_pointer_store(base: *mut c_void, slot: *mut c_void);
     fn sb_ensure_non_ptr_word_writable(addr: *mut c_void);
     fn sb_ensure_cons_region_closed();
-    fn sb_scav_ptr(index: u32, where_: *mut Lispobj, object: Lispobj) -> isize;
-    fn sb_scavtab_call(widetag: u32, where_: *mut Lispobj, object: Lispobj) -> isize;
     fn sb_alloc_region(index: c_int) -> *mut c_void;
     fn sb_gc_copy_object(object: Lispobj, nwords: usize, region: *mut c_void, page_type: c_int) -> Lispobj;
     fn sb_copy_potential_large_object(object: Lispobj, nwords: isize, region: *mut c_void, page_type: c_int) -> Lispobj;
@@ -2393,7 +2399,6 @@ unsafe extern "C" {
     fn sb_symbol_linkage_index(obj: Lispobj) -> c_int;
     fn sb_fdefn_linkage_index(where_: *mut Lispobj) -> c_int;
     fn sb_scav_linkage_cell(index: c_int);
-    fn sb_transother_call(index: u32, object: Lispobj) -> Lispobj;
     static mut weak_ht_alivep_funs:
         [Option<unsafe extern "C" fn(Lispobj, Lispobj) -> c_int>; 4];
     fn enliven_immobile_obj(ptr: *mut Lispobj, rescan: c_int);
@@ -2409,7 +2414,6 @@ unsafe extern "C" {
     fn funcall0(function: Lispobj) -> Lispobj;
     fn funcall1(function: Lispobj, arg0: Lispobj) -> Lispobj;
     static mut weak_hash_tables: *mut u8;
-    static widetag_lowtag: [u8; 256];
     static mut gc_alloc_region: u8;
     static mut from_space: c_char;
     static mut new_space: c_char;
@@ -2426,7 +2430,7 @@ unsafe extern "C" {
 
 fn is_header(word: Lispobj) -> bool {
     // SAFETY: the table is indexed by a byte.
-    (unsafe { widetag_lowtag[word & 0xff] } & 0x80) != 0
+    (widetag_lowtag[word & 0xff] & 0x80) != 0
 }
 
 fn make_lispobj(ptr: *const u8, lowtag: u32) -> Lispobj {

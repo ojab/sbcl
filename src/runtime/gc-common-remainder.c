@@ -55,7 +55,6 @@
 
 size_t dynamic_space_size = DEFAULT_DYNAMIC_SPACE_SIZE;
 
-sword_t (*const scavtab[256])(lispobj *where, lispobj object);
 uword_t gc_copied_nwords, gc_in_situ_live_nwords;
 
 /* If sb_sprof_enabled was used and the data are not in the final form
@@ -75,34 +74,13 @@ int sb_sprof_enabled;
 //    it copied while laying out a chain of consecutive conses.
 //  - trans_code() is responsible for leaving FPs for both the code object
 //    AND all embedded functions.
-static lispobj (*transother[64])(lispobj object);
-sword_t (*sizetab[256])(lispobj *where);
 struct weak_pointer *weak_pointer_chain = WEAK_POINTER_CHAIN_END;
 struct cons *weak_vectors;
 
 size_t bytes_consed_between_gcs = 12*1024*1024;
 
-#ifdef LISP_FEATURE_PPC64
-// unevenly spaced pointer lowtags
-static sword_t (*scav_ptr[16])(lispobj *where, lispobj object); /* forward decl */
-#define PTR_SCAVTAB_INDEX(ptr) (ptr & 15)
-#else
-// evenly spaced pointer lowtags
-static sword_t (*scav_ptr[4])(lispobj *where, lispobj object); /* forward decl */
-#define PTR_SCAVTAB_INDEX(ptr) ((uint32_t)ptr>>(N_LOWTAG_BITS-2))&3
-#endif
-
-/* Rust calls through this accessor because scav_ptr is static. */
-sword_t sb_scav_ptr(unsigned index, lispobj *where, lispobj object)
-{
-    return scav_ptr[index](where, object);
-}
 void scav1(lispobj*, lispobj);
 static inline void check_shadow_bits(__attribute__((unused)) lispobj* v) {}
-sword_t sb_scavtab_call(unsigned widetag, lispobj *where, lispobj object)
-{
-    return scavtab[widetag](where, object);
-}
 sword_t scav_list_pointer(lispobj *where, lispobj object);
 void sb_set_instance_layout(lispobj *where, lispobj layout)
 {
@@ -268,10 +246,6 @@ int sb_fdefn_linkage_index(lispobj *where)
     return fdefn_linkage_index((struct fdefn *)where);
 }
 void sb_scav_linkage_cell(int index) { scav_linkage_cell(index); }
-lispobj sb_transother_call(unsigned index, lispobj object)
-{
-    return transother[index](object);
-}
 
 void scav_code_linkage_cells(__attribute__((unused)) struct code* c)
 {
@@ -504,17 +478,10 @@ static inline bool stable_eql_hash_p(lispobj obj)
  * initialization
  */
 
-bool sized_widetag_p(unsigned char widetag) {
-    return sizetab[widetag] != size_lose;
-}
 
 /*
  * initialization
  */
-
-sword_t scav_code_blob(lispobj *object, lispobj header);
-#define WANT_SCAV_TRANS_SIZE_TABLES
-#include "genesis/gc-tables.h"
 
 /* Zero the unused portion of the control stack so that old objects
  * are not kept alive because of uninitialized stack variables. */
