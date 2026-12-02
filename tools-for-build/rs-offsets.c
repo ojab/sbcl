@@ -279,6 +279,7 @@ int main(void)
     OFFSET(compiled_debug_info, contexts);
     OFFSET(compiled_debug_info, fun_map);
     OFFSET(compiled_debug_info, eh_locs);
+    OFFSET(compiled_debug_info, rest);
     OFFSET(package, _name);
     printf("#define RUST_TLS_FREE_INTERRUPT_CONTEXT_INDEX %d\n",
            FREE_INTERRUPT_CONTEXT_INDEX_tlsindex);
@@ -553,6 +554,7 @@ int main(void)
     OFFSET(symbol, hash);
     OFFSET(code, fixups);
     OFFSET(code, debug_info);
+    printf("#define RUST_CODE_SLOTS_PER_SIMPLE_FUN %d\n", CODE_SLOTS_PER_SIMPLE_FUN);
     OFFSET(simple_fun, self);
     OFFSET(simple_fun, insts);
     OFFSET(page, scan_start_offset_);
