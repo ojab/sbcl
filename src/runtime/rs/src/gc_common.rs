@@ -20,8 +20,11 @@ use crate::offsets::{
     FINALIZER_REHASHLIST_VALUE_OFFSET, FINALIZER_STORE_VALUE_OFFSET,
     LFLIST_TAIL_ATOM_OFFSET, LINKAGE_NAME_MAP_VALUE_OFFSET, OFFSET_ALLOC_REGION__END_ADDR,
     OFFSET_ALLOC_REGION__FREE_POINTER, OFFSET_ALLOC_REGION__START_ADDR, OFFSET_CODE__DEBUG_INFO,
-    OFFSET_COMPILED_DEBUG_INFO__REST, OFFSET_HASH_TABLE__HASH_VECTOR,
-    OFFSET_HASH_TABLE__NEXT_VECTOR, OFFSET_HASH_TABLE__PAIRS, OFFSET_HASH_TABLE__UW_FLAGS,
+    OFFSET_COMPILED_DEBUG_INFO__REST, OFFSET_HASH_TABLE___COUNT,
+    OFFSET_HASH_TABLE__HASH_VECTOR, OFFSET_HASH_TABLE__INDEX_VECTOR,
+    OFFSET_HASH_TABLE__NEXT_VECTOR, OFFSET_HASH_TABLE__NEXT_WEAK_HASH_TABLE,
+    OFFSET_HASH_TABLE__PAIRS, OFFSET_HASH_TABLE__SMASHED_CELLS,
+    OFFSET_HASH_TABLE__UW_FLAGS,
     OFFSET_SOLIST_NODE___NODE_NEXT, OFFSET_SOLIST_NODE__NODE_HASH,
     OFFSET_SOLIST_NODE__SO_DATA, OFFSET_SOLIST_NODE__SO_KEY,
     OFFSET_SPLIT_ORDERED_LIST__HEAD, OFFSET_SPLIT_ORDERED_LIST__UW_COUNT, OFFSET_VECTOR__DATA,
@@ -29,7 +32,8 @@ use crate::offsets::{
     WEAK_VECTOR_VISITED_BIT,
 };
 use crate::genesis::{
-    LOWTAG_MASK, N_FIXNUM_TAG_BITS, OTHER_POINTER_LOWTAG, PSEUDO_STATIC_GENERATION,
+    LIST_POINTER_LOWTAG, LOWTAG_MASK, N_FIXNUM_TAG_BITS, OTHER_POINTER_LOWTAG,
+    PSEUDO_STATIC_GENERATION,
     SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG, SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG,
     UNBOUND_MARKER_WIDETAG, WEAK_POINTER_WIDETAG,
 };
@@ -620,6 +624,184 @@ pub unsafe extern "C" fn remap_free_pages(from: c_int, to: c_int) {
     }
 }
 
+
+unsafe extern "C" fn pair_follow_fps(entry: *mut Lispobj) {
+    // SAFETY: ENTRY is a KV pair in a vector.
+    unsafe {
+        let mut obj = *entry;
+        if is_lisp_pointer(obj)
+            && find_page_index(obj as *mut c_void) >= 0
+            && forwarding_pointer_p(native_pointer(obj))
+        {
+            *entry = forwarding_pointer_value(native_pointer(obj));
+        }
+        obj = *entry.add(1);
+        if is_lisp_pointer(obj)
+            && find_page_index(obj as *mut c_void) >= 0
+            && forwarding_pointer_p(native_pointer(obj))
+        {
+            *entry.add(1) = forwarding_pointer_value(native_pointer(obj));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn cull_weak_hash_table_bucket(
+    hash_table: *mut u8,
+    bucket: u32,
+    mut index: u32,
+    kv_vector: *mut Lispobj,
+    next_vector: *mut u32,
+    hash_vector: *mut u32,
+    alivep_test: unsafe extern "C" fn(Lispobj, Lispobj) -> c_int,
+    fix_pointers: Option<unsafe extern "C" fn(*mut Lispobj)>,
+    mut rehash: bool,
+) -> bool {
+    // SAFETY: the vectors and table belong to a live hash table.
+    unsafe {
+        let empty_symbol = UNBOUND_MARKER_WIDETAG as Lispobj;
+        let uw_flags = *(hash_table.add(OFFSET_HASH_TABLE__UW_FLAGS) as *const u32);
+        let eql_hashing = ((uw_flags >> 4) & 3) == 1;
+        let count_slot = hash_table.add(OFFSET_HASH_TABLE___COUNT) as *mut Lispobj;
+        let smashed_slot = hash_table.add(OFFSET_HASH_TABLE__SMASHED_CELLS) as *mut Lispobj;
+        while index != 0 {
+            let key = *kv_vector.add(2 * index as usize);
+            let value = *kv_vector.add(2 * index as usize + 1);
+            if key == empty_symbol && value == empty_symbol {
+                index = *next_vector.add(index as usize);
+                continue;
+            }
+            if alivep_test(key, value) == 0 {
+                gc_assert(key != empty_symbol, b"dead pair has empty key\\0");
+                gc_assert(value != empty_symbol, b"dead pair has empty value\\0");
+                gc_assert(*count_slot > 0, b"non-positive hash table count\\0");
+                *kv_vector.add(2 * index as usize) = empty_symbol;
+                *kv_vector.add(2 * index as usize + 1) = empty_symbol;
+                sb_ensure_non_ptr_word_writable(count_slot as *mut c_void);
+                *count_slot -= make_fixnum(1);
+
+                let cons = if (index & !0x3FFF) | (bucket & !0x3FFF) != 0 {
+                    let cons = sb_gc_cons_alloc(2 * core::mem::size_of::<Cons>() as isize)
+                        as *mut Cons;
+                    (*cons).car = make_lispobj(cons.add(1) as *const u8, LIST_POINTER_LOWTAG);
+                    (*cons.add(1)).car = make_fixnum(index as isize);
+                    (*cons.add(1)).cdr = make_fixnum(bucket as isize);
+                    if !compacting_p() {
+                        gc_mark_obj_no_enq((*cons).car as Lispobj);
+                    }
+                    cons
+                } else {
+                    let cons = sb_gc_cons_alloc(core::mem::size_of::<Cons>() as isize) as *mut Cons;
+                    (*cons).car = (((index as usize) << 14) | bucket as usize) << N_FIXNUM_TAG_BITS;
+                    cons
+                };
+                (*cons).cdr = *smashed_slot;
+                sb_notice_pointer_store(hash_table as *mut c_void, smashed_slot as *mut c_void);
+                *smashed_slot = make_lispobj(cons as *const u8, LIST_POINTER_LOWTAG);
+                if !compacting_p() {
+                    gc_mark_obj_no_enq(*smashed_slot);
+                }
+            } else {
+                if let Some(fix_pointers) = fix_pointers {
+                    let oldkey = *kv_vector.add(2 * index as usize);
+                    fix_pointers(kv_vector.add(2 * index as usize));
+                    if should_rehash(
+                        oldkey,
+                        *kv_vector.add(2 * index as usize),
+                        hash_vector,
+                        index as usize,
+                        rehash,
+                        eql_hashing,
+                    ) {
+                        rehash = true;
+                    }
+                }
+            }
+            index = *next_vector.add(index as usize);
+        }
+        rehash
+    }
+}
+
+unsafe fn cull_weak_hash_table(
+    hash_table: *mut u8,
+    alivep_test: unsafe extern "C" fn(Lispobj, Lispobj) -> c_int,
+    fix_pointers: Option<unsafe extern "C" fn(*mut Lispobj)>,
+) {
+    // SAFETY: HASH_TABLE is a live weak hash table.
+    unsafe {
+        let pairs = *(hash_table.add(OFFSET_HASH_TABLE__PAIRS) as *const Lispobj);
+        let index_vector =
+            *(hash_table.add(OFFSET_HASH_TABLE__INDEX_VECTOR) as *const Lispobj);
+        let next_vector = *(hash_table.add(OFFSET_HASH_TABLE__NEXT_VECTOR) as *const Lispobj);
+        let hash_vector = *(hash_table.add(OFFSET_HASH_TABLE__HASH_VECTOR) as *const Lispobj);
+        let kv_vector = get_array_data(pairs, SIMPLE_VECTOR_WIDETAG);
+        let index_data = get_array_data(index_vector, SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG)
+            as *mut u32;
+        let n_buckets = vector_len(native_pointer(index_vector) as *mut u8);
+        let next_data = get_array_data(next_vector, SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG)
+            as *mut u32;
+        let hash_data = if hash_vector != nil() {
+            get_array_data(hash_vector, SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG) as *mut u32
+        } else {
+            core::ptr::null_mut()
+        };
+        let mut rehash = false;
+        let mut i = 0;
+        while i < n_buckets {
+            if cull_weak_hash_table_bucket(
+                hash_table,
+                i as u32,
+                *index_data.add(i as usize),
+                kv_vector,
+                next_data,
+                hash_data,
+                alivep_test,
+                fix_pointers,
+                rehash,
+            ) {
+                rehash = true;
+            }
+            i += 1;
+        }
+        if rehash {
+            *kv_vector.add(1) |= make_fixnum(1);
+        }
+    }
+}
+
+/// `cull_weak_hash_tables`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cull_weak_hash_tables(
+    alivep: *const Option<unsafe extern "C" fn(Lispobj, Lispobj) -> c_int>,
+) {
+    // SAFETY: called between scavenging and the end of GC.
+    unsafe {
+        let mut table = weak_hash_tables;
+        while !table.is_null() {
+            let next = *(table.add(OFFSET_HASH_TABLE__NEXT_WEAK_HASH_TABLE) as *const *mut u8);
+            *(table.add(OFFSET_HASH_TABLE__NEXT_WEAK_HASH_TABLE) as *mut Lispobj) = nil();
+            let uw_flags = *(table.add(OFFSET_HASH_TABLE__UW_FLAGS) as *const u32);
+            let weakness = (uw_flags >> 6) as usize;
+            gc_assert(weakness <= 3, b"bad weakness\\0");
+            let alivep_test = (*alivep.add(weakness)).expect("missing alivep function");
+            let fix_pointers = if compacting_p() {
+                Some(pair_follow_fps as unsafe extern "C" fn(*mut Lispobj))
+            } else {
+                None
+            };
+            cull_weak_hash_table(table, alivep_test, fix_pointers);
+            table = next;
+        }
+        weak_hash_tables = core::ptr::null_mut();
+        let table = &mut *core::ptr::addr_of_mut!(weak_objects);
+        if table.count != 0 {
+            crate::hopscotch::hopscotch_reset(core::ptr::addr_of_mut!(weak_objects));
+        }
+        sb_ensure_cons_region_closed();
+    }
+}
+
 /// `scan_finalizers`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scan_finalizers() {
@@ -716,6 +898,11 @@ unsafe extern "C" {
     fn gc_private_cons(car: usize, cdr: usize) -> usize;
     fn gc_private_free(cons: *mut c_void);
     fn scavenge(start: *mut Lispobj, n_words: isize) -> isize;
+    fn sb_gc_cons_alloc(nbytes: isize) -> *mut c_void;
+    fn sb_notice_pointer_store(base: *mut c_void, slot: *mut c_void);
+    fn sb_ensure_non_ptr_word_writable(addr: *mut c_void);
+    fn sb_ensure_cons_region_closed();
+    static mut weak_hash_tables: *mut u8;
     static widetag_lowtag: [u8; 256];
     static mut gc_alloc_region: u8;
     static mut from_space: c_char;

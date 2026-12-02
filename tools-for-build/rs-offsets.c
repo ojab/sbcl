@@ -149,6 +149,7 @@ int main(void)
     OFFSET(hash_table, test_fun);
     OFFSET(hash_table, hash_fun);
     OFFSET(hash_table, _count);
+    OFFSET(hash_table, smashed_cells);
 
     /* ldb.c: the crash dump's preamble, which rs/src/ldb.rs reads. */
     printf("#define RUST_SIZEOF_OS_CONTEXT %lu\n", (unsigned long)sizeof(os_context_t));

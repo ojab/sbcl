@@ -71,6 +71,22 @@ int sb_pinned_p(lispobj obj, int page) { return pinned_p(obj, page); }
 int sb_page_need_to_zero(int page) { return page_need_to_zero(page); }
 void sb_set_page_need_to_zero(int page, int value) { set_page_need_to_zero(page, value); }
 int sb_page_free_p(int page) { return page_free_p(page); }
+void *sb_gc_cons_alloc(sword_t nbytes)
+{
+    return gc_general_alloc(cons_region, nbytes, PAGE_TYPE_CONS);
+}
+void sb_notice_pointer_store(void *base, void *slot)
+{
+    notice_pointer_store(base, slot);
+}
+void sb_ensure_non_ptr_word_writable(void *addr)
+{
+    ensure_non_ptr_word_writable(addr);
+}
+void sb_ensure_cons_region_closed(void)
+{
+    ensure_region_closed(cons_region, PAGE_TYPE_CONS);
+}
 #endif
 
 #if defined(LISP_FEATURE_SB_THREAD) && defined(LISP_FEATURE_GCC_TLS) \
