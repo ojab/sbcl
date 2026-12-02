@@ -27,7 +27,7 @@ use crate::offsets::{
     OFFSET_HASH_TABLE__UW_FLAGS, OFFSET_THREAD__FFCALL_ACTIVE_P,
     OFFSET_THREAD__LISP_THREAD, OFFSET_THREAD_INSTANCE__UW_PRIMITIVE_THREAD,
     N_WORD_BITS, OFFSET_ARRAY__DATA, OFFSET_ARRAY__DISPLACED_FROM,
-    OFFSET_ARRAY__DISPLACED_P, OFFSET_CODE__BOXED_SIZE,
+    OFFSET_ARRAY__DISPLACED_P, OFFSET_CODE__BOXED_SIZE, OFFSET_LAYOUT__SW_FLAGS,
     OFFSET_FUNCALLABLE_INSTANCE__FUNCTION, OFFSET_FUNCALLABLE_INSTANCE__INSTWORD1,
     OFFSET_FUNCALLABLE_INSTANCE__TRAMPOLINE, OFFSET_SIMPLE_FUN__INSTS,
     OFFSET_SIMPLE_FUN__SELF, FUN_HEADER_NWORDS_MASK,
@@ -50,9 +50,10 @@ use crate::genesis::{
     GENCGC_PAGE_BYTES, INSTANCE_DATA_START, INSTANCE_POINTER_LOWTAG, INSTANCE_WIDETAG,
     LIST_POINTER_LOWTAG, LOWTAG_MASK, MAXIMUM_BIGNUM_LENGTH, N_FIXNUM_TAG_BITS,
     N_LOWTAG_BITS, N_WIDETAG_BITS, OTHER_POINTER_LOWTAG, PSEUDO_STATIC_GENERATION,
-    FDEFN_SIZE, FUNCALLABLE_INSTANCE_WIDETAG, SHORT_HEADER_MAX_WORDS, SIMPLE_FUN_WIDETAG, SYMBOL_SIZE,
+    FDEFN_SIZE, FUNCALLABLE_INSTANCE_WIDETAG, GENCGC_CARD_BYTES, SHORT_HEADER_MAX_WORDS, SIMPLE_FUN_WIDETAG, SYMBOL_SIZE,
     VECTOR_ALLOC_MIXED_REGION_BIT,
-    WEAK_POINTER_SIZE, flag_VectorAddrHashing, flag_VectorHashing, flag_VectorWeak,
+    WEAK_POINTER_SIZE, flag_HashSlotPresent, flag_VectorAddrHashing,
+    flag_VectorHashing, flag_VectorWeak, STRICTLY_BOXED_FLAG,
     SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG, SIMPLE_BASE_STRING_WIDETAG,
     SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, UNBOUND_MARKER_WIDETAG,
     WEAK_POINTER_WIDETAG, WIDETAG_MASK,
@@ -2030,6 +2031,130 @@ pub unsafe extern "C" fn size_code_blob(where_: *mut Lispobj) -> isize {
     unsafe { code_total_nwords(where_) as isize }
 }
 
+
+unsafe fn set_forwarding_pointer_resized(
+    addr: *mut Lispobj,
+    new: Lispobj,
+    old_nwords: u32,
+) {
+    // SAFETY: ADDR is an from-space object header.
+    unsafe {
+        *addr = 1 | ((old_nwords as Lispobj) << N_WIDETAG_BITS);
+        *addr.add(1) = new;
+    }
+}
+
+unsafe fn copy_instance(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded instance pointer.
+    unsafe {
+        let instance = (object - INSTANCE_POINTER_LOWTAG as Lispobj) as *mut Lispobj;
+        let header = *instance;
+        let original_length = instance_length(header) as isize;
+        let mut region = 1;
+        let mut page_type = PAGE_TYPE_SMALL_MIXED as c_int;
+        let layout_tag = crate::support::instance_layout(instance as *const u8);
+        let layout = if layout_tag != 0 {
+            crate::support::layout_object(layout_tag)
+        } else {
+            core::ptr::null()
+        };
+        if !layout.is_null() {
+            let layout_gen = if crate::immobile_space::find_fixedobj_page_index(
+                layout as *mut c_void,
+            ) != 0
+            {
+                crate::immobile_space::immobile_obj_generation(layout as *const Lispobj)
+            } else {
+                0
+            };
+            let (bits, nwords) = crate::support::layout_bitmap(layout);
+            let words_per_card = (GENCGC_CARD_BYTES >> WORD_SHIFT) as isize;
+            if layout_gen == PSEUDO_STATIC_GENERATION as c_int
+                && *bits == 0
+                && nwords == 1
+            {
+                page_type = PAGE_TYPE_UNBOXED as c_int;
+                region = 2;
+            } else if original_length < words_per_card {
+                let flags = *(layout.add(OFFSET_LAYOUT__SW_FLAGS) as *const u32);
+                if flags & STRICTLY_BOXED_FLAG != 0 {
+                    page_type = PAGE_TYPE_BOXED as c_int;
+                    region = 4;
+                }
+            }
+        }
+
+        let copy;
+        if ((header >> N_WIDETAG_BITS) & 3) == 1 {
+            let old_nwords = 1 + (original_length | 1);
+            let new_length = original_length + (original_length & 1);
+            copy = sb_gc_copy_object_resizing(
+                object,
+                1 + (new_length | 1),
+                alloc_region(region),
+                page_type,
+                old_nwords as c_int,
+            );
+            let base = native_pointer(copy) as *mut Lispobj;
+            let mut hash = crate::murmur_hash::murmur3_fmix64(object as u64);
+            hash = (hash << (N_FIXNUM_TAG_BITS + 1)) >> 1;
+            *base.add(original_length as usize + 1) = hash as Lispobj;
+            if original_length & 1 != 0 {
+                *base.add(original_length as usize + 2) = 0;
+            }
+            *base |= 1 << flag_HashSlotPresent;
+            set_forwarding_pointer_resized(
+                instance,
+                copy,
+                old_nwords as u32,
+            );
+        } else {
+            let nwords = 1 + (original_length | 1);
+            copy = sb_gc_copy_object(
+                object,
+                nwords as usize,
+                alloc_region(region),
+                page_type,
+            );
+            crate::support::set_forwarding_pointer(instance as *mut u8, copy);
+        }
+        copy
+    }
+}
+
+/// `scav_instance_pointer`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_instance_pointer(where_: *mut Lispobj, object: Lispobj) -> isize {
+    // SAFETY: OBJECT is an instance pointer.
+    unsafe {
+        let copy = copy_instance(object);
+        *where_ = copy;
+        let mut node = (copy - INSTANCE_POINTER_LOWTAG as Lispobj) as *mut Lispobj;
+        let mut layout = crate::support::instance_layout(node as *const u8);
+        if layout != 0 {
+            let mut layout_ptr = crate::support::layout_object(layout);
+            if forwarding_pointer_p(layout_ptr) {
+                layout = forwarding_pointer_value(layout_ptr);
+            }
+            layout_ptr = crate::support::layout_object(layout);
+            if lockfree_list_node_layout_p(layout_ptr) {
+                let mut next = *node.add(OFFSET_SOLIST_NODE___NODE_NEXT / N_WORD_BYTES);
+                while (next & LOWTAG_MASK as Lispobj)
+                    == INSTANCE_POINTER_LOWTAG as Lispobj
+                    && from_space_p(next)
+                    && !forwarding_pointer_p(native_pointer(next))
+                {
+                    let c = copy_instance(next);
+                    *node.add(OFFSET_SOLIST_NODE___NODE_NEXT / N_WORD_BYTES) = c;
+                    node = (c - INSTANCE_POINTER_LOWTAG as Lispobj) as *mut Lispobj;
+                    next = *node.add(OFFSET_SOLIST_NODE___NODE_NEXT / N_WORD_BYTES);
+                }
+            }
+        }
+        1
+    }
+}
+
 /// `gc_common_init`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_common_init() {
@@ -2257,6 +2382,13 @@ unsafe extern "C" {
     fn sb_copy_unboxed_object(object: Lispobj, nwords: isize) -> Lispobj;
     fn sb_set_instance_layout(where_: *mut Lispobj, layout: Lispobj);
     fn sb_code_text_size(code: *mut Lispobj) -> c_int;
+    fn sb_gc_copy_object_resizing(
+        object: Lispobj,
+        nwords: isize,
+        region: *mut c_void,
+        page_type: c_int,
+        old_nwords: c_int,
+    ) -> Lispobj;
     fn sb_os_flush_icache(start: *mut c_void, len: usize);
     fn sb_symbol_linkage_index(obj: Lispobj) -> c_int;
     fn sb_fdefn_linkage_index(where_: *mut Lispobj) -> c_int;

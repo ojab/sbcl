@@ -315,7 +315,7 @@ fn text_page_address(page: c_int) -> *mut u8 {
     }
 }
 
-fn find_fixedobj_page_index(addr: *mut c_void) -> c_int {
+pub(crate) fn find_fixedobj_page_index(addr: *mut c_void) -> c_int {
     // SAFETY: plain globals.
     unsafe {
         let addr = addr as usize;
@@ -399,7 +399,7 @@ unsafe fn immobile_obj_gen_bits(obj: *const Lispobj) -> c_int {
 }
 
 /// `immobile_obj_generation`.
-unsafe fn immobile_obj_generation(obj: *const Lispobj) -> c_int {
+pub(crate) unsafe fn immobile_obj_generation(obj: *const Lispobj) -> c_int {
     // SAFETY: as above.
     unsafe { immobile_obj_gen_bits(obj) & 0xf }
 }

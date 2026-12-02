@@ -119,6 +119,7 @@ int sb_code_text_size(struct code *code) { return code_text_size(code); }
 sword_t scav_closure(lispobj*, lispobj);
 sword_t scav_instance(lispobj*, lispobj); sword_t size_instance(lispobj*);
 sword_t scav_funinstance(lispobj*, lispobj);
+sword_t scav_instance_pointer(lispobj*, lispobj);
 sword_t scav_fun_pointer(lispobj*, lispobj);
 lispobj trans_code_blob(lispobj); sword_t size_code_blob(lispobj*);
 sword_t scav_vector_t(lispobj*, lispobj);
@@ -213,118 +214,6 @@ int n_unboxed_instances;
  * As to the restriction on instance length: refer to the comment above
  * scan_contiguous_boxed_cards in gencgc.
  */
-static inline lispobj copy_instance(lispobj object)
-{
-    // Object is an un-forwarded object in from_space
-    lispobj header = *(lispobj*)(object - INSTANCE_POINTER_LOWTAG);
-    int original_length = instance_length(header);
-
-    void* region = small_mixed_region;
-    int page_type = PAGE_TYPE_SMALL_MIXED;
-
-    struct layout* layout = (void*)native_pointer(instance_layout(INSTANCE(object)));
-    struct bitmap bitmap;
-    const int words_per_card = GENCGC_CARD_BYTES>>WORD_SHIFT;
-    if (layout) {
-        generation_index_t layout_gen = 0;
-# ifdef LISP_FEATURE_IMMOBILE_SPACE
-        if (find_fixedobj_page_index(layout))
-            layout_gen = immobile_obj_generation((lispobj*)layout);
-# else
-        page_index_t p = find_page_index(layout);
-        if (p >= 0) layout_gen = page_table[p].gen;
-# endif
-        if (layout_gen == PSEUDO_STATIC_GENERATION
-            && (bitmap = get_layout_bitmap(layout)).bits[0] == 0
-            && bitmap.nwords == 1)
-            page_type = PAGE_TYPE_UNBOXED, region = unboxed_region;
-        else if (original_length < words_per_card &&
-                 (layout_flags(layout) & STRICTLY_BOXED_FLAG))
-            page_type = PAGE_TYPE_BOXED, region = boxed_region;
-    }
-
-    lispobj copy;
-    // KLUDGE: reading both flags at once doesn't really work
-    // unless either we know what the opaque values are:
-    //  8 = stable-hash-required-flag
-    //  9 = hash-slot-present-flag
-    // Maybe the C compiler is sufficiently smart to turn a boolean expression
-    // involving "&&" into this simple expression?
-    if (((header >> 8) & 3) == 1) { // state = hashed + not moved
-        /* If odd, add 1 (making even). Rounding that to odd and then
-         * adding 1 for the header will effectively add 2 words.
-         * Otherwise, don't add anything because a padding slot exists */
-        int old_nwords = 1 + (original_length|1);
-        int new_length = original_length + (original_length & 1);
-        copy = gc_copy_object_resizing(object, 1 + (new_length|1),
-                                       region, page_type, old_nwords);
-        lispobj *base = native_pointer(copy);
-        /* store the old address as the hash value */
-#ifdef LISP_FEATURE_64_BIT
-        uint64_t hash = murmur3_fmix64(object);
-#else
-        uint32_t hash = murmur3_fmix32(object);
-#endif
-        hash = (hash << (N_FIXNUM_TAG_BITS+1)) >> 1;
-        base[original_length+1] = hash;
-        /* If the object was enlarged by 2 words, then clear the final word.
-         * Git rev 5f435a2b66 removed prezeroizing during GC, and that
-         * last word was not the target of a memcpy */
-        if (original_length & 1) base[original_length+2] = 0;
-        *base |= 1 << flag_HashSlotPresent;
-#if 0
-        printf("stable hash: obj=%p L=%d -> %p L=%d (recalc=%d)\n",
-               (void*)object, original_length, (void*)copy, new_length,
-               instance_length(*base));
-#endif
-        set_forwarding_pointer_resized(native_pointer(object), copy, old_nwords);
-    } else {
-        int nwords = 1 + (original_length|1);
-        copy = gc_copy_object(object, nwords, region, page_type);
-        set_forwarding_pointer(native_pointer(object), copy);
-    }
-    return copy;
-}
-
-static sword_t
-scav_instance_pointer(lispobj *where, lispobj object)
-{
-    gc_dcheck(instancep(object));
-    lispobj copy = copy_instance(object);
-    *where = copy;
-
-    struct instance* node = INSTANCE(copy);
-    lispobj layout = instance_layout((lispobj*)node);
-    if (layout) {
-        if (forwarding_pointer_p((lispobj*)LAYOUT(layout)))
-            layout = forwarding_pointer_value((lispobj*)LAYOUT(layout));
-        if (lockfree_list_node_layout_p(LAYOUT(layout))) {
-            // Copy chain of lockfree list nodes to consecutive memory addresses,
-            // just like trans_list does.  A logically deleted node will break the chain,
-            // as its 'next' will not satisfy instancep(), but that's ok.
-            while (instancep(object = ((struct list_node*)node)->_node_next)
-                   && from_space_p(object)
-                   && !forwarding_pointer_p(native_pointer(object))) {
-                copy = copy_instance(object);
-                ((struct list_node*)node)->_node_next = copy;
-                node = INSTANCE(copy);
-                // We don't have to stop upon seeing an instance with a different layout.
-                // The only other object in the 'next' chain could be *TAIL-ATOM* if we reach
-                // the end. It's possible that all of the tests in the 'while' loop are met
-                // by *TAIL-ATOM* though probably not, because it is in pseudo-static space
-                // which is never from_space. But even we iterate one more time, it's fine,
-                // despite tail-atom's layout not having the custom GC bit set - it has the
-                // 'next' pointer in the required slot. So even if we somehow copy it in
-                // this loop (vs when scavenging the symbol referencing it), the iteration
-                // after this will stop because forwarding_pointer_p will be true next time
-                // due to the fact that *TAIL-ATOM* is its own 'next' (behaving like NIL).
-            }
-        }
-    }
-
-    return 1;
-}
-
 
 /*
  * lists and conses
