@@ -709,6 +709,8 @@ int main(void)
            (unsigned long)THREAD_CSP_PAGE_SIZE);
     printf("#define RUST_HEAP_EXHAUSTED_ERROR_FNAME_INDEX %d\n",
            HEAP_EXHAUSTED_ERROR_fname_index);
+    printf("#define RUST_SUB_GC_FNAME_INDEX %d\n", SUB_GC_fname_index);
+    printf("#define RUST_POST_GC_FNAME_INDEX %d\n", POST_GC_fname_index);
 
     /* parse.c also needs a few values that only the arch and symbol
      * headers know: the register count, and the tls index of

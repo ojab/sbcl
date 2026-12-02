@@ -24,7 +24,10 @@ use crate::offsets::{
     OFFSET_HASH_TABLE__HASH_VECTOR, OFFSET_HASH_TABLE__INDEX_VECTOR,
     OFFSET_HASH_TABLE__NEXT_VECTOR, OFFSET_HASH_TABLE__NEXT_WEAK_HASH_TABLE,
     OFFSET_HASH_TABLE__PAIRS, OFFSET_HASH_TABLE__SMASHED_CELLS,
-    OFFSET_HASH_TABLE__UW_FLAGS,
+    OFFSET_HASH_TABLE__UW_FLAGS, OFFSET_THREAD__FFCALL_ACTIVE_P,
+    OFFSET_THREAD__LISP_THREAD, OFFSET_THREAD_INSTANCE__UW_PRIMITIVE_THREAD,
+    POST_GC_FNAME_INDEX, SUB_GC_FNAME_INDEX, TLS_ALLOW_WITH_INTERRUPTS,
+    TLS_INTERRUPTS_ENABLED,
     OFFSET_SOLIST_NODE___NODE_NEXT, OFFSET_SOLIST_NODE__NODE_HASH,
     OFFSET_SOLIST_NODE__SO_DATA, OFFSET_SOLIST_NODE__SO_KEY,
     OFFSET_SPLIT_ORDERED_LIST__HEAD, OFFSET_SPLIT_ORDERED_LIST__UW_COUNT, OFFSET_VECTOR__DATA,
@@ -32,13 +35,14 @@ use crate::offsets::{
     WEAK_VECTOR_VISITED_BIT,
 };
 use crate::genesis::{
-    LIST_POINTER_LOWTAG, LOWTAG_MASK, N_FIXNUM_TAG_BITS, OTHER_POINTER_LOWTAG,
+    INSTANCE_POINTER_LOWTAG, LIST_POINTER_LOWTAG, LOWTAG_MASK, N_FIXNUM_TAG_BITS,
+    OTHER_POINTER_LOWTAG,
     PSEUDO_STATIC_GENERATION,
     SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG, SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG,
     UNBOUND_MARKER_WIDETAG, WEAK_POINTER_WIDETAG,
 };
 use crate::support::{
-    Lispobj, N_WORD_BYTES, fixnum_value, fixnump, forwarding_pointer_p,
+    Lispobj, N_WORD_BYTES, fixnum_value, fixnump, forwarding_pointer_p, lisp_t,
     forwarding_pointer_value, gc_assert, header_widetag, immobile_space_p, is_lisp_pointer, lose,
     native_pointer, nil, object_size, widetag_of,
 };
@@ -802,6 +806,63 @@ pub unsafe extern "C" fn cull_weak_hash_tables(
     }
 }
 
+unsafe fn can_invoke_post_gc(thread: *mut c_void, context_sigmask: *mut libc::sigset_t) -> bool {
+    // SAFETY: THREAD is the current thread and the mask belongs to CONTEXT.
+    unsafe {
+        let lisp_thread =
+            *((thread as *mut u8).add(OFFSET_THREAD__LISP_THREAD) as *const Lispobj);
+        if lisp_thread == 0 {
+            return false;
+        }
+        let lispthread = (lisp_thread - INSTANCE_POINTER_LOWTAG as Lispobj) as *mut u8;
+        if *(lispthread.add(OFFSET_THREAD_INSTANCE__UW_PRIMITIVE_THREAD) as *const Lispobj) == 0 {
+            return false;
+        }
+        !deferrables_blocked_p(context_sigmask)
+    }
+}
+
+/// `maybe_gc`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maybe_gc(context: *mut c_void) -> bool {
+    // SAFETY: CONTEXT is the interrupted Lisp context.
+    unsafe {
+        let thread = sb_current_thread();
+        let ffcall =
+            *((thread as *mut u8).add(OFFSET_THREAD__FFCALL_ACTIVE_P) as *const Lispobj);
+        let were_in_lisp = ffcall == 0;
+        if were_in_lisp {
+            fake_foreign_function_call(context);
+        }
+
+        check_gc_signals_unblocked_or_lose(os_context_sigmask_addr(context));
+        unblock_gc_stop_signal();
+
+        let sub_gc = crate::breakpoint::static_symbol_function(SUB_GC_FNAME_INDEX as u32);
+        let gc_happened = funcall1(sub_gc, 0);
+        if gc_happened == lisp_t()
+            && (crate::alloc::read_tls(thread, TLS_INTERRUPTS_ENABLED) != nil()
+                || crate::alloc::read_tls(thread, TLS_ALLOW_WITH_INTERRUPTS) != nil())
+        {
+            let context_sigmask = os_context_sigmask_addr(context);
+            if can_invoke_post_gc(thread, context_sigmask) {
+                libc::pthread_sigmask(libc::SIG_SETMASK, context_sigmask, core::ptr::null_mut());
+                check_gc_signals_unblocked_or_lose(core::ptr::null_mut());
+                let post_gc = crate::breakpoint::static_symbol_function(POST_GC_FNAME_INDEX as u32);
+                funcall0(post_gc);
+            }
+        }
+
+        if were_in_lisp {
+            undo_fake_foreign_function_call(context);
+        } else {
+            block_blockable_signals(core::ptr::null_mut());
+        }
+
+        gc_happened != nil()
+    }
+}
+
 /// `scan_finalizers`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scan_finalizers() {
@@ -902,6 +963,16 @@ unsafe extern "C" {
     fn sb_notice_pointer_store(base: *mut c_void, slot: *mut c_void);
     fn sb_ensure_non_ptr_word_writable(addr: *mut c_void);
     fn sb_ensure_cons_region_closed();
+    fn sb_current_thread() -> *mut c_void;
+    fn fake_foreign_function_call(context: *mut c_void);
+    fn undo_fake_foreign_function_call(context: *mut c_void);
+    fn block_blockable_signals(old: *mut libc::sigset_t);
+    fn os_context_sigmask_addr(context: *mut c_void) -> *mut libc::sigset_t;
+    fn check_gc_signals_unblocked_or_lose(sigmask: *mut libc::sigset_t);
+    fn unblock_gc_stop_signal();
+    fn deferrables_blocked_p(sigmask: *mut libc::sigset_t) -> bool;
+    fn funcall0(function: Lispobj) -> Lispobj;
+    fn funcall1(function: Lispobj, arg0: Lispobj) -> Lispobj;
     static mut weak_hash_tables: *mut u8;
     static widetag_lowtag: [u8; 256];
     static mut gc_alloc_region: u8;

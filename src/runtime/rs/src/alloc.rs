@@ -121,7 +121,7 @@ unsafe fn write_tls(thread: *mut c_void, index: usize, value: Lispobj) {
 /// # Safety
 ///
 /// THREAD must be a live thread, INDEX a TLS byte offset.
-unsafe fn read_tls(thread: *const c_void, index: usize) -> Lispobj {
+pub(crate) unsafe fn read_tls(thread: *const c_void, index: usize) -> Lispobj {
     // SAFETY: per the contract.
     unsafe { (thread as *const u8).add(index).cast::<Lispobj>().read() }
 }
