@@ -28,6 +28,7 @@ use crate::offsets::{
     OFFSET_THREAD__LISP_THREAD, OFFSET_THREAD_INSTANCE__UW_PRIMITIVE_THREAD,
     OFFSET_GENERATION__BYTES_ALLOCATED, NUM_GENERATIONS,
     PAGE_TYPE_BOXED, PAGE_TYPE_MASK, POST_GC_FNAME_INDEX, SIZEOF_GENERATION,
+    HOPSCOTCH_HASH_FUN_DEFAULT, OFFSET_THREAD_INSTANCE___NAME,
     RUN_GC_HOOKS_VALUE_OFFSET, SUB_GC_FNAME_INDEX, TLS_ALLOW_WITH_INTERRUPTS,
     TLS_INTERRUPTS_ENABLED, WORD_SHIFT,
     OFFSET_SOLIST_NODE___NODE_NEXT, OFFSET_SOLIST_NODE__NODE_HASH,
@@ -40,8 +41,9 @@ use crate::genesis::{
     GENCGC_PAGE_BYTES, INSTANCE_POINTER_LOWTAG, LIST_POINTER_LOWTAG, LOWTAG_MASK, N_FIXNUM_TAG_BITS,
     OTHER_POINTER_LOWTAG,
     PSEUDO_STATIC_GENERATION,
-    SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG, SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG,
-    UNBOUND_MARKER_WIDETAG, WEAK_POINTER_WIDETAG, WIDETAG_MASK,
+    SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG, SIMPLE_BASE_STRING_WIDETAG,
+    SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, UNBOUND_MARKER_WIDETAG,
+    WEAK_POINTER_WIDETAG, WIDETAG_MASK,
 };
 use crate::support::{
     Lispobj, N_WORD_BYTES, fixnum_value, fixnump, forwarding_pointer_p, lisp_t,
@@ -915,6 +917,49 @@ pub unsafe extern "C" fn finalizer_thread_stop() {
         finalizer_thread_runflag = 0;
         libc::pthread_cond_broadcast(core::ptr::addr_of_mut!(finalizer_condvar));
         libc::pthread_mutex_unlock(core::ptr::addr_of_mut!(finalizer_mutex));
+    }
+}
+
+/// `gc_common_init`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_common_init() {
+    // SAFETY: called once during runtime startup, before GC uses the table.
+    unsafe {
+        crate::hopscotch::hopscotch_init();
+        crate::hopscotch::hopscotch_create(
+            core::ptr::addr_of_mut!(weak_objects),
+            HOPSCOTCH_HASH_FUN_DEFAULT as c_int,
+            N_WORD_BYTES as c_int,
+            32,
+            0,
+        );
+    }
+}
+
+/// `primitive_object_size`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn primitive_object_size(ptr: Lispobj) -> usize {
+    // SAFETY: PTR is a valid tagged object pointer.
+    unsafe { object_size(native_pointer(ptr) as *mut usize) as usize * N_WORD_BYTES }
+}
+
+/// `vm_thread_name`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vm_thread_name(th: *mut c_void) -> *mut c_char {
+    // SAFETY: TH is a live thread or null; strings are in static space.
+    unsafe {
+        if th.is_null() {
+            return c"non-lisp".as_ptr() as *mut c_char;
+        }
+        let lisp_thread =
+            *((th as *mut u8).add(OFFSET_THREAD__LISP_THREAD) as *const Lispobj);
+        let lispthread = (lisp_thread - INSTANCE_POINTER_LOWTAG as Lispobj) as *mut u8;
+        let name = *(lispthread.add(OFFSET_THREAD_INSTANCE___NAME) as *const Lispobj);
+        if is_lisp_pointer(name) && widetag_of(native_pointer(name)) == SIMPLE_BASE_STRING_WIDETAG {
+            (native_pointer(name) as *mut u8).add(OFFSET_VECTOR__DATA) as *mut c_char
+        } else {
+            c"?".as_ptr() as *mut c_char
+        }
     }
 }
 

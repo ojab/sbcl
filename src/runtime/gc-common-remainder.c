@@ -1365,17 +1365,6 @@ void set_page_type_impl(struct page* pte, int newval)
 }
 #endif
 
-void gc_common_init()
-{
-#ifdef LISP_FEATURE_WIN32
-    InitializeCriticalSection(&finalizer_mutex);
-    InitializeConditionVariable(&finalizer_condvar);
-#endif
-    hopscotch_init();
-    hopscotch_create(&weak_objects, HOPSCOTCH_HASH_FUN_DEFAULT, N_WORD_BYTES,
-                     32 /* logical bin count */, 0 /* default range */);
-}
-
 static inline bool stable_eql_hash_p(lispobj obj)
 {
     return lowtag_of(obj) == OTHER_POINTER_LOWTAG
@@ -1785,12 +1774,6 @@ scavenge_control_stack(struct thread *th)
     }
 }
 #endif /* x86oid targets */
-
-/// External function for calling from Lisp.
-uword_t primitive_object_size(lispobj ptr) {
-    lispobj* addr = native_pointer(ptr);
-    return object_size(addr) * N_WORD_BYTES;
-}
 
 #ifdef LISP_FEATURE_GENERATIONAL
 /* We hunt for pointers to old-space, when GCing generations >= verify_gen.
@@ -2236,17 +2219,6 @@ void thread_accrue_stw_time(void* opaque_thread,
     }
 }
 #endif
-
-/* Not safe in general, but if your thread names are all
- * simple-base-string and won't move, this is slightly ok */
-char* vm_thread_name(struct thread* th)
-{
-    if (!th) return "non-lisp";
-    struct thread_instance *lispthread = (void*)INSTANCE(th->lisp_thread);
-    lispobj name = lispthread->_name;
-    if (simple_base_string_p(name)) return vector_sap(name);
-    return "?";
-}
 
 #ifdef LISP_FEATURE_TLS_BASED_MV_RETURN
 int thread_mv_cell_count(struct thread* th)
