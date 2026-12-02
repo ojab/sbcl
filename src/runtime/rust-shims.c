@@ -68,6 +68,9 @@ unsigned long sb_alt_stack_size(void)
 #include "gc.h"
 int sb_page_gen(int page) { return page_table[page].gen; }
 int sb_pinned_p(lispobj obj, int page) { return pinned_p(obj, page); }
+int sb_page_need_to_zero(int page) { return page_need_to_zero(page); }
+void sb_set_page_need_to_zero(int page, int value) { set_page_need_to_zero(page, value); }
+int sb_page_free_p(int page) { return page_free_p(page); }
 #endif
 
 #if defined(LISP_FEATURE_SB_THREAD) && defined(LISP_FEATURE_GCC_TLS) \

@@ -23,9 +23,12 @@ use crate::offsets::{
     OFFSET_COMPILED_DEBUG_INFO__REST, OFFSET_SOLIST_NODE___NODE_NEXT,
     OFFSET_SOLIST_NODE__NODE_HASH, OFFSET_SOLIST_NODE__SO_DATA, OFFSET_SOLIST_NODE__SO_KEY,
     OFFSET_SPLIT_ORDERED_LIST__HEAD, OFFSET_SPLIT_ORDERED_LIST__UW_COUNT, OFFSET_VECTOR__DATA,
-    OFFSET_VECTOR__LENGTH_, PAGE_TYPE_CONS, SIZEOF_ALLOC_REGION, WEAK_VECTOR_VISITED_BIT,
+    OFFSET_VECTOR__LENGTH_, PAGE_TYPE_CONS, PAGE_TYPE_MIXED, SIZEOF_ALLOC_REGION,
+    WEAK_VECTOR_VISITED_BIT,
 };
-use crate::genesis::{N_FIXNUM_TAG_BITS, UNBOUND_MARKER_WIDETAG, WEAK_POINTER_WIDETAG};
+use crate::genesis::{
+    N_FIXNUM_TAG_BITS, PSEUDO_STATIC_GENERATION, UNBOUND_MARKER_WIDETAG, WEAK_POINTER_WIDETAG,
+};
 use crate::support::{
     Lispobj, N_WORD_BYTES, fixnum_value, fixnump, forwarding_pointer_p,
     forwarding_pointer_value, gc_assert, header_widetag, immobile_space_p, is_lisp_pointer, lose,
@@ -293,6 +296,116 @@ pub unsafe extern "C" fn smash_weak_pointers() {
     }
 }
 
+const SCRATCH_GENERATION: c_int = PSEUDO_STATIC_GENERATION as c_int + 1;
+
+fn page_address(page: c_int) -> *mut u8 {
+    // SAFETY: plain globals.
+    unsafe {
+        (crate::globals::DYNAMIC_SPACE_START
+            + page as usize * crate::genesis::GENCGC_PAGE_BYTES as usize) as *mut u8
+    }
+}
+
+fn npage_bytes(n: c_int) -> usize {
+    n as usize * crate::genesis::GENCGC_PAGE_BYTES as usize
+}
+
+unsafe fn memset_page_range(byte: c_int, start: c_int, end: c_int) {
+    // SAFETY: the pages are mapped.
+    unsafe {
+        if start <= end {
+            core::ptr::write_bytes(page_address(start), byte as u8, npage_bytes(1 + end - start));
+        }
+    }
+}
+
+unsafe fn zero_range_with_mmap(addr: *mut c_void, length: usize) {
+    // SAFETY: the range is mapped; Linux MADV_DONTNEED zero-fills.
+    unsafe {
+        if (addr as usize) >= crate::globals::anon_dynamic_space_start as usize {
+            if libc::madvise(addr, length, libc::MADV_DONTNEED) != 0 {
+                lose(b"madvise failed\0");
+            }
+        } else {
+            core::ptr::write_bytes(addr as *mut u8, 0, length);
+        }
+    }
+}
+
+/// `prepare_pages`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prepare_pages(
+    _commit: bool,
+    start: c_int,
+    end: c_int,
+    page_type: c_int,
+    generation: c_char,
+) {
+    // SAFETY: the page range is mapped.
+    unsafe {
+        gc_assert(end >= start, b"prepare_pages: bad range\0");
+        let usable_by_lisp = generation == 0
+            || (generation as c_int == SCRATCH_GENERATION && from_space == 0);
+        if page_type == PAGE_TYPE_MIXED as c_int && usable_by_lisp {
+            let mut i = start;
+            while i <= end {
+                if sb_page_need_to_zero(i) != 0 {
+                    memset_page_range(0, i, i);
+                    sb_set_page_need_to_zero(i, 0);
+                }
+                i += 1;
+            }
+        }
+    }
+}
+
+unsafe fn release_page_range(from: c_int, to: c_int) {
+    // SAFETY: the range is mapped.
+    unsafe {
+        let granularity = crate::genesis::BACKEND_PAGE_BYTES as usize;
+        let start = page_address(from);
+        let end = page_address(to + 1);
+        let aligned_start = (start as usize + granularity - 1) & !(granularity - 1);
+        let aligned_end = end as usize & !(granularity - 1);
+        if aligned_start < aligned_end {
+            zero_range_with_mmap(aligned_start as *mut c_void, aligned_end - aligned_start);
+            core::ptr::write_bytes(start, 0, aligned_start - start as usize);
+            core::ptr::write_bytes(aligned_end as *mut u8, 0, end as usize - aligned_end);
+        } else {
+            memset_page_range(0, from, to);
+        }
+        let mut i = from;
+        while i <= to {
+            sb_set_page_need_to_zero(i, 0);
+            i += 1;
+        }
+    }
+}
+
+/// `remap_free_pages`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn remap_free_pages(from: c_int, to: c_int) {
+    // SAFETY: the page range is mapped.
+    unsafe {
+        let mut first_page = from;
+        while first_page <= to {
+            if sb_page_free_p(first_page) == 0 || sb_page_need_to_zero(first_page) == 0 {
+                first_page += 1;
+                continue;
+            }
+            let mut last_page = first_page + 1;
+            while last_page <= to
+                && sb_page_free_p(last_page) != 0
+                && sb_page_need_to_zero(last_page) != 0
+            {
+                last_page += 1;
+            }
+            release_page_range(first_page, last_page - 1);
+            first_page = last_page;
+        }
+    }
+}
+
 /// `scan_finalizers`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scan_finalizers() {
@@ -382,6 +495,9 @@ unsafe extern "C" {
     fn gc_close_region(region: *mut c_void, page_type: c_int);
     fn sb_page_gen(page: c_int) -> c_int;
     fn sb_pinned_p(obj: Lispobj, page: c_int) -> c_int;
+    fn sb_page_need_to_zero(page: c_int) -> c_int;
+    fn sb_set_page_need_to_zero(page: c_int, value: c_int);
+    fn sb_page_free_p(page: c_int) -> c_int;
     static widetag_lowtag: [u8; 256];
     fn gc_private_cons(car: usize, cdr: usize) -> usize;
     static mut gc_alloc_region: u8;
