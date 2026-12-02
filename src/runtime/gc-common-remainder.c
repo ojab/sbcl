@@ -104,8 +104,15 @@ sword_t sb_scavtab_call(unsigned widetag, lispobj *where, lispobj object)
     return scavtab[widetag](where, object);
 }
 sword_t scav_list_pointer(lispobj *where, lispobj object);
+void sb_set_instance_layout(lispobj *where, lispobj layout)
+{
+    instance_layout(where) = layout;
+}
 
 /* Rust versions of the fixed-size object families. */
+sword_t scav_closure(lispobj*, lispobj);
+sword_t scav_instance(lispobj*, lispobj); sword_t size_instance(lispobj*);
+sword_t scav_funinstance(lispobj*, lispobj);
 sword_t scav_boxed(lispobj*, lispobj); sword_t size_boxed(lispobj*);
 sword_t scav_short_boxed(lispobj*, lispobj); sword_t size_short_boxed(lispobj*);
 lispobj trans_boxed(lispobj);
@@ -312,26 +319,6 @@ static sword_t size_code_blob(lispobj *where)
 
 /* Closures hold a pointer to the raw simple-fun entry address instead of the
  * tagged object so that a native call instruction can be used more easily */
-static sword_t
-scav_closure(lispobj *where, lispobj header)
-{
-#if FUN_SELF_FIXNUM_TAGGED
-    struct closure *closure = (struct closure *)where;
-    if (closure->fun) {
-        lispobj fun = fun_taggedptr_from_self(closure->fun);
-        lispobj newfun = fun;
-        scavenge(&newfun, 1);
-        if (newfun != fun) // Don't write unnecessarily
-            closure->fun = fun_self_from_taggedptr(newfun);
-    }
-    int payload_words = SHORT_BOXED_NWORDS(header);
-    // Payload includes 'fun' which was just looked at, so subtract it.
-    scavenge(1 + &closure->fun, payload_words - 1);
-    return 1 + payload_words;
-#else
-    return scav_short_boxed(where, header);
-#endif
-}
 
 /*
  * instances
@@ -587,108 +574,6 @@ static sword_t size_symbol(lispobj __attribute__((unused)) *where) {
     return ALIGN_UP(SYMBOL_SIZE,2);
 }
 
-static sword_t
-scav_instance(lispobj *where, lispobj header)
-{
-    int nslots = instance_length(header); // un-padded length
-    int total_nwords = 1 + (nslots | 1);
-
-    // First things first: fix or enliven the layout pointer as necessary,
-    // writing it back if and only if it changed.
-    lispobj layoutptr = instance_layout(where);
-    if (!layoutptr) return total_nwords; // instance can't point to any data yet
-    lispobj old = layoutptr;
-    scav1(&layoutptr, layoutptr);
-    if (layoutptr != old) instance_layout(where) = layoutptr;
-    struct layout *layout = LAYOUT(layoutptr);
-    struct bitmap bitmap = get_layout_bitmap(layout);
-    sword_t mask = bitmap.bits[0]; // there's always at least 1 bitmap word
-
-    if (bitmap.nwords == 1) {
-        if ((uword_t)mask == (uword_t)-1 << INSTANCE_DATA_START) {
-            // Easy case: all slots are tagged words
-            scavenge(where+1+INSTANCE_DATA_START, nslots-INSTANCE_DATA_START);
-            return total_nwords;
-        }
-        if (mask == 0) return total_nwords; // trivial case: no tagged words
-    }
-
-    // Specially scavenge the 'next' slot of a lockfree list node. If the node is
-    // pending deletion, 'next' will satisfy fixnump() but is in fact a pointer.
-    // GC doesn't care too much about the deletion algorithm, but does have to
-    // ensure liveness of the pointee, which may move unless pinned.
-    if (lockfree_list_node_layout_p(layout)) {
-        struct list_node* node = (struct list_node*)where;
-        lispobj next = node->_node_next;
-        if (fixnump(next) && next) { // ignore initially 0 heap words
-            lispobj descriptor = next | INSTANCE_POINTER_LOWTAG;
-            scav1(&descriptor, descriptor);
-            // Fix the pointer but of course leave it in mid-deletion (untagged) state.
-            if (descriptor != (next | INSTANCE_POINTER_LOWTAG))
-                node->_node_next = descriptor & ~LOWTAG_MASK;
-        }
-    }
-
-    ++where; // skip over the header
-    lispobj obj;
-    unsigned int end_word_index = bitmap.nwords - 1;
-    if (end_word_index) { // > 1 word
-        unsigned int bitmap_word_index = 0;
-        // 'mask' was preloaded with the bitmap.bits[0]
-        do {
-            // I suspect that mutating a structure layout with raw slots
-            // could cause this assertion to fail, but at least we'll catch
-            // that the user did something dangerous, exiting with an error
-            // rather than causing heap corruption.
-            if (nslots < N_WORD_BITS) lose("Mutated structure layout %p", (void*)layout);
-            nslots -= N_WORD_BITS;
-            lispobj* limit = where + N_WORD_BITS;
-            do {
-                if ((mask & 1) && is_lisp_pointer(obj = *where)) scav1(where, obj);
-                mask >>= 1;
-            } while (++where < limit);
-            mask = bitmap.bits[++bitmap_word_index];
-        } while (bitmap_word_index != end_word_index);
-    }
-    // Scan at most N_WORD_BITS more using the final word of the mask.
-    // But there may be 0 slots remaining, or more than N_WORD_BITS slots remaining.
-    int count = nslots <= N_WORD_BITS ? nslots : N_WORD_BITS;
-    lispobj* limit = where + count;
-    for ( ; where < limit ; mask >>= 1, ++where )
-        if ((mask & 1) && is_lisp_pointer(obj = *where)) scav1(where, obj);
-    nslots -= count;
-
-    // Finally, see if the mask has its top bit on and there are more slots
-    if (mask < 0 && nslots != 0) scavenge(where, nslots);
-    return total_nwords;
-}
-
-static sword_t size_instance(lispobj *where) {
-    return 1 + (instance_length(*where) | 1);
-}
-
-static sword_t
-scav_funinstance(lispobj *where, lispobj header)
-{
-    int nslots = HeaderValue(header) & SHORT_HEADER_MAX_WORDS;
-    // First things first: fix or enliven the layout pointer as necessary,
-    // writing it back if and only if it changed.
-    lispobj layoutptr = funinstance_layout(where);
-    if (!layoutptr) return 1 + (nslots | 1); // skip, instance can't point to data
-    // This handles compact or non-compact layouts with indifference.
-    lispobj old = layoutptr;
-    scav1(&layoutptr, layoutptr);
-    if (layoutptr != old) funinstance_layout(where) = layoutptr;
-    struct funcallable_instance* fin = (void*)where;
-    lispobj* firstword = &fin->function;
-    // This will visit the layout again if it appears as an ordinary descriptor slot.
-    // It's not a problem for gencgc to process a slot twice.
-    lispobj* lastword = where + (nslots+1); // exclusive upper bound
-    scavenge(firstword, lastword - firstword);
-    return 1 + (nslots | 1);
-}
-
-// Return the lisp object that fdefn jumps to.
 lispobj decode_fdefn_rawfun(struct fdefn* fdefn) {
 #ifdef LISP_FEATURE_LINKAGE_SPACE
     extern lispobj entrypoint_taggedptr(uword_t);

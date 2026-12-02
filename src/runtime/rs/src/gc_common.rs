@@ -20,13 +20,14 @@ use crate::offsets::{
     FINALIZER_REHASHLIST_VALUE_OFFSET, FINALIZER_STORE_VALUE_OFFSET,
     LFLIST_TAIL_ATOM_OFFSET, LINKAGE_NAME_MAP_VALUE_OFFSET, OFFSET_ALLOC_REGION__END_ADDR,
     OFFSET_ALLOC_REGION__FREE_POINTER, OFFSET_ALLOC_REGION__START_ADDR, OFFSET_CODE__DEBUG_INFO,
-    OFFSET_COMPILED_DEBUG_INFO__REST, OFFSET_HASH_TABLE___COUNT,
+    OFFSET_CLOSURE__FUN, OFFSET_COMPILED_DEBUG_INFO__REST, OFFSET_HASH_TABLE___COUNT,
     OFFSET_HASH_TABLE__HASH_VECTOR, OFFSET_HASH_TABLE__INDEX_VECTOR,
     OFFSET_HASH_TABLE__NEXT_VECTOR, OFFSET_HASH_TABLE__NEXT_WEAK_HASH_TABLE,
     OFFSET_HASH_TABLE__PAIRS, OFFSET_HASH_TABLE__SMASHED_CELLS,
     OFFSET_HASH_TABLE__UW_FLAGS, OFFSET_THREAD__FFCALL_ACTIVE_P,
     OFFSET_THREAD__LISP_THREAD, OFFSET_THREAD_INSTANCE__UW_PRIMITIVE_THREAD,
-    N_WORD_BITS, OFFSET_ARRAY__DATA, OFFSET_ARRAY__DISPLACED_FROM, OFFSET_ARRAY__DISPLACED_P,
+    N_WORD_BITS, OFFSET_ARRAY__DATA, OFFSET_ARRAY__DISPLACED_FROM,
+    OFFSET_ARRAY__DISPLACED_P, OFFSET_FUNCALLABLE_INSTANCE__FUNCTION,
     OFFSET_GENERATION__BYTES_ALLOCATED, NUM_GENERATIONS,
     PAGE_TYPE_BOXED, PAGE_TYPE_MASK, PAGE_TYPE_SMALL_MIXED, PAGE_TYPE_UNBOXED,
     POST_GC_FNAME_INDEX, SIZEOF_ARRAY, SIZEOF_GENERATION,
@@ -41,7 +42,8 @@ use crate::offsets::{
     WEAK_VECTOR_VISITED_BIT,
 };
 use crate::genesis::{
-    ARRAY_FLAGS_POSITION, ARRAY_RANK_POSITION, FILLER_WIDETAG, GENCGC_PAGE_BYTES, INSTANCE_POINTER_LOWTAG,
+    ARRAY_FLAGS_POSITION, ARRAY_RANK_POSITION, FILLER_WIDETAG, FUN_POINTER_LOWTAG,
+    GENCGC_PAGE_BYTES, INSTANCE_DATA_START, INSTANCE_POINTER_LOWTAG,
     LIST_POINTER_LOWTAG, LOWTAG_MASK, MAXIMUM_BIGNUM_LENGTH, N_FIXNUM_TAG_BITS,
     N_LOWTAG_BITS, N_WIDETAG_BITS, OTHER_POINTER_LOWTAG, PSEUDO_STATIC_GENERATION,
     SHORT_HEADER_MAX_WORDS, VECTOR_ALLOC_MIXED_REGION_BIT, WEAK_POINTER_SIZE,
@@ -1514,6 +1516,176 @@ pub unsafe extern "C" fn size_weakptr(where_: *mut Lispobj) -> isize {
     }
 }
 
+
+fn instance_length(header: Lispobj) -> usize {
+    let extra = (((header as u32) >> 10) & ((header as u32) >> 9) & 1) as usize;
+    ((((header as u32) >> 10) & 0x3fff) as usize) + extra
+}
+
+fn funinstance_length(header: Lispobj) -> usize {
+    (header >> N_WIDETAG_BITS) & SHORT_HEADER_MAX_WORDS as Lispobj
+}
+
+unsafe fn lockfree_list_node_layout_p(layout: *const u8) -> bool {
+    // SAFETY: LAYOUT is a live layout object.
+    unsafe {
+        crate::support::layout_depth2_id(layout)
+            == crate::offsets::LFLIST_NODE_LAYOUT_ID as i32
+    }
+}
+
+/// `scav_closure`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_closure(where_: *mut Lispobj, header: Lispobj) -> isize {
+    // SAFETY: WHERE is a closure header.
+    unsafe {
+        let fun_slot = where_.add(OFFSET_CLOSURE__FUN / N_WORD_BYTES);
+        if *fun_slot != 0 {
+            let fun = *fun_slot - 2 * N_WORD_BYTES as Lispobj
+                + FUN_POINTER_LOWTAG as Lispobj;
+            let mut newfun = fun;
+            scavenge(&mut newfun, 1);
+            if newfun != fun {
+                *fun_slot = newfun - FUN_POINTER_LOWTAG as Lispobj
+                    + 2 * N_WORD_BYTES as Lispobj;
+            }
+        }
+        let payload_words = short_boxed_nwords(header);
+        scavenge(
+            where_.add(2),
+            payload_words as isize - 1,
+        );
+        1 + payload_words as isize
+    }
+}
+
+/// `scav_instance` / `size_instance`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_instance(where_: *mut Lispobj, header: Lispobj) -> isize {
+    // SAFETY: WHERE is an instance header.
+    unsafe {
+        let mut nslots = instance_length(header) as isize;
+        let total_nwords = 1 + (nslots | 1);
+        let mut layoutptr = crate::support::instance_layout(where_ as *const u8);
+        if layoutptr == 0 {
+            return total_nwords;
+        }
+        let old = layoutptr;
+        scav1(&mut layoutptr, layoutptr);
+        if layoutptr != old {
+            sb_set_instance_layout(where_, layoutptr);
+        }
+        let layout = (layoutptr - 3) as *const u8;
+        let (bits, nwords) = crate::support::layout_bitmap(layout);
+        let mut mask = *bits;
+        if nwords == 1 {
+            if mask == (-1isize) << INSTANCE_DATA_START {
+                scavenge(
+                    where_.add(1 + INSTANCE_DATA_START as usize),
+                    nslots,
+                );
+                return total_nwords;
+            }
+            if mask == 0 {
+                return total_nwords;
+            }
+        }
+        if lockfree_list_node_layout_p(layout) {
+            let next_slot =
+                where_.add(OFFSET_SOLIST_NODE___NODE_NEXT / N_WORD_BYTES) as *mut Lispobj;
+            let next = *next_slot;
+            if fixnump(next) && next != 0 {
+                let descriptor = next | INSTANCE_POINTER_LOWTAG as Lispobj;
+                let mut fixed = descriptor;
+                scav1(&mut fixed, fixed);
+                if fixed != descriptor {
+                    *next_slot = fixed & !(LOWTAG_MASK as Lispobj);
+                }
+            }
+        }
+        let mut where_ = where_.add(1);
+        let end_word_index = nwords - 1;
+        if end_word_index != 0 {
+            let mut bitmap_word_index = 0u32;
+            loop {
+                if nslots < N_WORD_BITS as isize {
+                    lose(b"Mutated structure layout\0");
+                }
+                nslots -= N_WORD_BITS as isize;
+                let limit = where_.add(N_WORD_BITS);
+                loop {
+                    if mask & 1 != 0 {
+                        let obj = *where_;
+                        if is_lisp_pointer(obj) {
+                            scav1(where_, obj);
+                        }
+                    }
+                    mask >>= 1;
+                    where_ = where_.add(1);
+                    if where_ >= limit {
+                        break;
+                    }
+                }
+                bitmap_word_index += 1;
+                mask = *bits.add(bitmap_word_index as usize);
+                if bitmap_word_index == end_word_index {
+                    break;
+                }
+            }
+        }
+        let count = if nslots <= N_WORD_BITS as isize {
+            nslots
+        } else {
+            N_WORD_BITS as isize
+        };
+        let limit = where_.add(count as usize);
+        while where_ < limit {
+            if mask & 1 != 0 {
+                let obj = *where_;
+                if is_lisp_pointer(obj) {
+                    scav1(where_, obj);
+                }
+            }
+            mask >>= 1;
+            where_ = where_.add(1);
+        }
+        nslots -= count;
+        if mask < 0 && nslots != 0 {
+            scavenge(where_, nslots);
+        }
+        total_nwords
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_instance(where_: *mut Lispobj) -> isize {
+    // SAFETY: WHERE is an instance header.
+    unsafe { 1 + (instance_length(*where_) as isize | 1) }
+}
+
+/// `scav_funinstance`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_funinstance(where_: *mut Lispobj, header: Lispobj) -> isize {
+    // SAFETY: WHERE is a funcallable-instance header.
+    unsafe {
+        let nslots = funinstance_length(header);
+        let mut layoutptr = crate::support::instance_layout(where_ as *const u8);
+        if layoutptr == 0 {
+            return 1 + (nslots | 1) as isize;
+        }
+        let old = layoutptr;
+        scav1(&mut layoutptr, layoutptr);
+        if layoutptr != old {
+            sb_set_instance_layout(where_, layoutptr);
+        }
+        let firstword =
+            where_.add(OFFSET_FUNCALLABLE_INSTANCE__FUNCTION / N_WORD_BYTES);
+        let lastword = where_.add(nslots + 1);
+        scavenge(firstword, lastword.offset_from(firstword));
+        1 + (nslots | 1) as isize
+    }
+}
+
 /// `gc_common_init`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_common_init() {
@@ -1739,6 +1911,7 @@ unsafe extern "C" {
     fn sb_gc_copy_object(object: Lispobj, nwords: usize, region: *mut c_void, page_type: c_int) -> Lispobj;
     fn sb_copy_potential_large_object(object: Lispobj, nwords: isize, region: *mut c_void, page_type: c_int) -> Lispobj;
     fn sb_copy_unboxed_object(object: Lispobj, nwords: isize) -> Lispobj;
+    fn sb_set_instance_layout(where_: *mut Lispobj, layout: Lispobj);
     fn enliven_immobile_obj(ptr: *mut Lispobj, rescan: c_int);
     fn sb_gc_cons_alloc(nbytes: isize) -> *mut c_void;
     fn sb_current_thread() -> *mut c_void;

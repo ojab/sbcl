@@ -713,6 +713,7 @@ int main(void)
     printf("#define RUST_OTHER_IMMEDIATE_0_LOWTAG %d\n", OTHER_IMMEDIATE_0_LOWTAG);
     printf("#define RUST_N_WORD_BITS %d\n", N_WORD_BYTES*8);
     printf("#define RUST_PAGE_TYPE_SMALL_MIXED %d\n", PAGE_TYPE_SMALL_MIXED);
+    OFFSET(funcallable_instance, function);
     OFFSET(array, data);
     OFFSET(array, displaced_p);
     OFFSET(array, displaced_from);
