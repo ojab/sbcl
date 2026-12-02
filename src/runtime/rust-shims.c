@@ -79,6 +79,7 @@ void *sb_gc_cons_alloc(sword_t nbytes)
     return gc_general_alloc(cons_region, nbytes, PAGE_TYPE_CONS);
 }
 void *sb_alloc_region(int index) { return &gc_alloc_region[index]; }
+void sb_os_flush_icache(void *start, size_t len) { os_flush_icache(start, len); }
 lispobj sb_gc_copy_object(lispobj object, size_t nwords, void *region, int page_type)
 {
     return gc_copy_object(object, nwords, region, page_type);

@@ -27,9 +27,13 @@ use crate::offsets::{
     OFFSET_HASH_TABLE__UW_FLAGS, OFFSET_THREAD__FFCALL_ACTIVE_P,
     OFFSET_THREAD__LISP_THREAD, OFFSET_THREAD_INSTANCE__UW_PRIMITIVE_THREAD,
     N_WORD_BITS, OFFSET_ARRAY__DATA, OFFSET_ARRAY__DISPLACED_FROM,
-    OFFSET_ARRAY__DISPLACED_P, OFFSET_FUNCALLABLE_INSTANCE__FUNCTION,
+    OFFSET_ARRAY__DISPLACED_P, OFFSET_CODE__BOXED_SIZE,
+    OFFSET_FUNCALLABLE_INSTANCE__FUNCTION, OFFSET_FUNCALLABLE_INSTANCE__INSTWORD1,
+    OFFSET_FUNCALLABLE_INSTANCE__TRAMPOLINE, OFFSET_SIMPLE_FUN__INSTS,
+    OFFSET_SIMPLE_FUN__SELF, FUN_HEADER_NWORDS_MASK,
     OFFSET_GENERATION__BYTES_ALLOCATED, NUM_GENERATIONS,
-    PAGE_TYPE_BOXED, PAGE_TYPE_MASK, PAGE_TYPE_SMALL_MIXED, PAGE_TYPE_UNBOXED,
+    PAGE_TYPE_BOXED, PAGE_TYPE_CODE, PAGE_TYPE_MASK, PAGE_TYPE_SMALL_MIXED,
+    PAGE_TYPE_UNBOXED,
     POST_GC_FNAME_INDEX, SIZEOF_ARRAY, SIZEOF_GENERATION,
     HOPSCOTCH_HASH_FUN_DEFAULT, OFFSET_THREAD_INSTANCE___NAME,
     OTHER_IMMEDIATE_0_LOWTAG, SIZEOF_BINDING,
@@ -46,7 +50,8 @@ use crate::genesis::{
     GENCGC_PAGE_BYTES, INSTANCE_DATA_START, INSTANCE_POINTER_LOWTAG, INSTANCE_WIDETAG,
     LIST_POINTER_LOWTAG, LOWTAG_MASK, MAXIMUM_BIGNUM_LENGTH, N_FIXNUM_TAG_BITS,
     N_LOWTAG_BITS, N_WIDETAG_BITS, OTHER_POINTER_LOWTAG, PSEUDO_STATIC_GENERATION,
-    FDEFN_SIZE, SHORT_HEADER_MAX_WORDS, SYMBOL_SIZE, VECTOR_ALLOC_MIXED_REGION_BIT,
+    FDEFN_SIZE, FUNCALLABLE_INSTANCE_WIDETAG, SHORT_HEADER_MAX_WORDS, SIMPLE_FUN_WIDETAG, SYMBOL_SIZE,
+    VECTOR_ALLOC_MIXED_REGION_BIT,
     WEAK_POINTER_SIZE, flag_VectorAddrHashing, flag_VectorHashing, flag_VectorWeak,
     SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG, SIMPLE_BASE_STRING_WIDETAG,
     SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, UNBOUND_MARKER_WIDETAG,
@@ -1895,6 +1900,136 @@ pub unsafe extern "C" fn scav_vector_t(where_: *mut Lispobj, header: Lispobj) ->
     }
 }
 
+
+unsafe fn trans_code(code: *mut Lispobj) -> *mut Lispobj {
+    // SAFETY: CODE is a code header or an already-forwarded code object.
+    unsafe {
+        if forwarding_pointer_p(code as *const u8) {
+            return native_pointer(forwarding_pointer_value(code as *const u8)) as *mut Lispobj;
+        }
+        let nwords = code_total_nwords(code);
+        let l_code = make_lispobj(code as *const u8, OTHER_POINTER_LOWTAG);
+        let l_new_code = sb_copy_potential_large_object(
+            l_code,
+            nwords as isize,
+            alloc_region(3),
+            PAGE_TYPE_CODE as c_int,
+        );
+        if l_new_code == l_code {
+            return code;
+        }
+        crate::support::set_forwarding_pointer(code as *mut u8, l_new_code);
+        let new_code = native_pointer(l_new_code) as *mut Lispobj;
+        let displacement = l_new_code as isize - l_code as isize;
+
+        let boxed_size = *(new_code.add(OFFSET_CODE__BOXED_SIZE / N_WORD_BYTES));
+        if boxed_size != 0 {
+            let jump_table = code_text_start(new_code) as *mut Lispobj;
+            let count = (*jump_table & 0x3fff) as usize;
+            let mut i = 1;
+            while i < count {
+                let entry = jump_table.add(i);
+                if *entry != 0 {
+                    *entry = (*entry as isize).wrapping_add(displacement) as Lispobj;
+                }
+                i += 1;
+            }
+        }
+
+        let nfuns = code_n_funs(new_code);
+        if nfuns > 0 {
+            let insts = code_text_start(new_code);
+            let offsets = code_fun_table(new_code);
+            let mut i = 0isize;
+            while i < nfuns {
+                let offset = *offsets.sub(1 + i as usize);
+                let new_fun = insts.add(offset as usize);
+                let old_fun = new_fun.offset(-displacement);
+                let old_self = *(old_fun.add(OFFSET_SIMPLE_FUN__SELF) as *const Lispobj);
+                let old_base = old_fun.add(OFFSET_SIMPLE_FUN__INSTS) as Lispobj;
+                if old_base == old_self {
+                    let new_base = new_fun.add(OFFSET_SIMPLE_FUN__INSTS) as Lispobj;
+                    *(new_fun.add(OFFSET_SIMPLE_FUN__SELF) as *mut Lispobj) = new_base;
+                    crate::support::set_forwarding_pointer(
+                        old_fun,
+                        make_lispobj(new_fun, FUN_POINTER_LOWTAG),
+                    );
+                }
+                i += 1;
+            }
+        }
+        sb_os_flush_icache(
+            code_text_start(new_code) as *mut c_void,
+            sb_code_text_size(new_code) as usize,
+        );
+        new_code
+    }
+}
+
+/// `scav_fun_pointer`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_fun_pointer(where_: *mut Lispobj, object: Lispobj) -> isize {
+    // SAFETY: OBJECT is a function pointer.
+    unsafe {
+        let fun = (object - FUN_POINTER_LOWTAG as Lispobj) as *mut Lispobj;
+        let widetag = widetag_of(fun as *const u8);
+        let copy;
+        if widetag == SIMPLE_FUN_WIDETAG {
+            let offset =
+                ((*fun >> N_WIDETAG_BITS) & FUN_HEADER_NWORDS_MASK) * N_WORD_BYTES;
+            let code = trans_code((fun as *mut u8).sub(offset) as *mut Lispobj);
+            copy = make_lispobj((code as *mut u8).add(offset), FUN_POINTER_LOWTAG);
+        } else {
+            let (region, page_type) = if widetag == FUNCALLABLE_INSTANCE_WIDETAG {
+                (3, PAGE_TYPE_CODE as c_int)
+            } else {
+                (4, PAGE_TYPE_BOXED as c_int)
+            };
+            copy = sb_gc_copy_object(
+                object,
+                1 + short_boxed_nwords(*fun),
+                alloc_region(region),
+                page_type,
+            );
+            gc_assert(copy != object, b"copy did not move\0");
+            if widetag == FUNCALLABLE_INSTANCE_WIDETAG {
+                let old = fun as *mut u8;
+                let new = native_pointer(copy);
+                let old_trampoline =
+                    *(old.add(OFFSET_FUNCALLABLE_INSTANCE__TRAMPOLINE) as *const Lispobj);
+                if old_trampoline
+                    == old.add(OFFSET_FUNCALLABLE_INSTANCE__INSTWORD1) as Lispobj
+                {
+                    *(new.add(OFFSET_FUNCALLABLE_INSTANCE__TRAMPOLINE) as *mut Lispobj) =
+                        new.add(OFFSET_FUNCALLABLE_INSTANCE__INSTWORD1) as Lispobj;
+                }
+            }
+            crate::support::set_forwarding_pointer(fun as *mut u8, copy);
+        }
+        if copy != object {
+            *where_ = copy;
+        }
+        1
+    }
+}
+
+/// `trans_code_blob`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_code_blob(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded code-blob pointer.
+    unsafe {
+        let code = trans_code(native_pointer(object) as *mut Lispobj);
+        make_lispobj(code as *const u8, OTHER_POINTER_LOWTAG)
+    }
+}
+
+/// `size_code_blob`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_code_blob(where_: *mut Lispobj) -> isize {
+    // SAFETY: WHERE is a code header.
+    unsafe { code_total_nwords(where_) as isize }
+}
+
 /// `gc_common_init`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_common_init() {
@@ -2121,6 +2256,8 @@ unsafe extern "C" {
     fn sb_copy_potential_large_object(object: Lispobj, nwords: isize, region: *mut c_void, page_type: c_int) -> Lispobj;
     fn sb_copy_unboxed_object(object: Lispobj, nwords: isize) -> Lispobj;
     fn sb_set_instance_layout(where_: *mut Lispobj, layout: Lispobj);
+    fn sb_code_text_size(code: *mut Lispobj) -> c_int;
+    fn sb_os_flush_icache(start: *mut c_void, len: usize);
     fn sb_symbol_linkage_index(obj: Lispobj) -> c_int;
     fn sb_fdefn_linkage_index(where_: *mut Lispobj) -> c_int;
     fn sb_scav_linkage_cell(index: c_int);

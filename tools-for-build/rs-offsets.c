@@ -710,10 +710,13 @@ int main(void)
     printf("#define RUST_HEAP_EXHAUSTED_ERROR_FNAME_INDEX %d\n",
            HEAP_EXHAUSTED_ERROR_fname_index);
     printf("#define RUST_PAGE_TYPE_BOXED %d\n", PAGE_TYPE_BOXED);
+    printf("#define RUST_FUN_HEADER_NWORDS_MASK %d\n", FUN_HEADER_NWORDS_MASK);
     printf("#define RUST_OTHER_IMMEDIATE_0_LOWTAG %d\n", OTHER_IMMEDIATE_0_LOWTAG);
     printf("#define RUST_N_WORD_BITS %d\n", N_WORD_BYTES*8);
     printf("#define RUST_PAGE_TYPE_SMALL_MIXED %d\n", PAGE_TYPE_SMALL_MIXED);
     OFFSET(funcallable_instance, function);
+    OFFSET(funcallable_instance, trampoline);
+    OFFSET(funcallable_instance, instword1);
     OFFSET(array, data);
     OFFSET(array, displaced_p);
     OFFSET(array, displaced_from);

@@ -108,11 +108,19 @@ void sb_set_instance_layout(lispobj *where, lispobj layout)
 {
     instance_layout(where) = layout;
 }
+int sb_code_text_size(struct code *code) { return code_text_size(code); }
+#ifdef LISP_FEATURE_64_BIT
+# define layout_flags(x) x->sw_flags
+#else
+# define layout_flags(x) x->uw_flags
+#endif
 
 /* Rust versions of the fixed-size object families. */
 sword_t scav_closure(lispobj*, lispobj);
 sword_t scav_instance(lispobj*, lispobj); sword_t size_instance(lispobj*);
 sword_t scav_funinstance(lispobj*, lispobj);
+sword_t scav_fun_pointer(lispobj*, lispobj);
+lispobj trans_code_blob(lispobj); sword_t size_code_blob(lispobj*);
 sword_t scav_vector_t(lispobj*, lispobj);
 sword_t scav_symbol(lispobj*, lispobj); lispobj trans_symbol(lispobj); sword_t size_symbol(lispobj*);
 sword_t scav_fdefn(lispobj*, lispobj); lispobj trans_fdefn(lispobj); sword_t size_fdefn(lispobj*);
@@ -184,142 +192,6 @@ void bindingstack_syms_fix(void)
         }
     }
 #endif
-}
-
-extern int pin_all_dynamic_space_code;
-static struct code *
-trans_code(struct code *code)
-{
-    gc_dcheck(!pin_all_dynamic_space_code);
-    /* if object has already been transported, just return pointer */
-    if (forwarding_pointer_p((lispobj *)code)) {
-        return (struct code *)native_pointer(forwarding_pointer_value((lispobj*)code));
-    }
-
-    gc_dcheck(widetag_of(&code->header) == CODE_HEADER_WIDETAG);
-
-    /* prepare to transport the code vector */
-    long nwords = code_total_nwords(code);
-#ifndef LISP_FEATURE_64_BIT
-    /* 32-bit can allocate large code to ordinary (small object) pages
-     * because it uses code regions larger than LARGE_OBJECT_SIZE.
-     * This makes large code accidentally fit into the region.
-     * We can correct that problem here by closing the code region.
-     * This is simpler than (or more abstract than) calling gc_alloc_large()
-     * because whatever post-copying actions gc_copy_object() performs,
-     * we still want, such as the NOTE_TRANSPORTING macro invocation */
-    long nbytes = nwords << WORD_SHIFT;
-    if (nbytes >= LARGE_OBJECT_SIZE && !page_single_obj_p(find_page_index(code)))
-        ensure_region_closed(code_region, PAGE_TYPE_CODE);
-#endif
-    lispobj l_code = make_lispobj(code, OTHER_POINTER_LOWTAG);
-    lispobj l_new_code
-        = copy_potential_large_object(l_code, nwords, code_region, PAGE_TYPE_CODE);
-
-    if (l_new_code == l_code) return code;
-
-    set_forwarding_pointer((lispobj *)code, l_new_code);
-
-    struct code *new_code = (struct code *) native_pointer(l_new_code);
-    sword_t displacement = l_new_code - l_code;
-
-#if defined LISP_FEATURE_PPC || defined LISP_FEATURE_PPC64 || \
-    defined LISP_FEATURE_X86 || defined LISP_FEATURE_X86_64 || defined LISP_FEATURE_ARM64
-    // Fixup absolute jump tables. These aren't recorded in code->fixups
-    // because we don't need to denote an arbitrary set of places in the code.
-    // The count alone suffices. A GC immediately after creating the code
-    // could cause us to observe some 0 words here. Those should be ignored.
-    lispobj* jump_table = code_jumptable_start(new_code);
-    int count = jumptable_count(jump_table);
-    int i;
-    for (i = 1; i < count; ++i)
-        if (jump_table[i]) jump_table[i] += displacement;
-#endif
-    for_each_simple_fun(i, new_fun, new_code, 1, {
-        // Calculate the old raw function pointer
-        struct simple_fun* old_fun = (struct simple_fun*)((char*)new_fun - displacement);
-        if (fun_self_from_baseptr(old_fun) == old_fun->self) {
-            new_fun->self = fun_self_from_baseptr(new_fun);
-            set_forwarding_pointer((lispobj*)old_fun,
-                                   make_lispobj(new_fun, FUN_POINTER_LOWTAG));
-        }
-    })
-    gencgc_apply_code_fixups(code, new_code);
-    os_flush_icache(code_text_start(new_code), code_text_size(new_code));
-    return new_code;
-}
-
-#ifdef LISP_FEATURE_64_BIT
-# define layout_flags(x) x->sw_flags
-#else
-# define layout_flags(x) x->uw_flags
-#endif
-
-static sword_t
-scav_fun_pointer(lispobj *where, lispobj object)
-{
-    gc_dcheck(functionp(object));
-
-    lispobj* fun = (void*)(object - FUN_POINTER_LOWTAG);
-    lispobj copy;
-    int widetag = widetag_of(fun);
-    // object may be a simple-fun header, a funcallable instance, or closure
-    if (widetag == SIMPLE_FUN_WIDETAG) {
-        uword_t offset = (HeaderValue(*fun) & FUN_HEADER_NWORDS_MASK) * N_WORD_BYTES;
-        /* Transport the whole code object */
-        struct code *code = trans_code((struct code *) ((uword_t) fun - offset));
-        copy = make_lispobj((char*)code + offset, FUN_POINTER_LOWTAG);
-    } else {
-        int page_type = PAGE_TYPE_SMALL_MIXED;
-        void* region = small_mixed_region;
-        if (widetag == FUNCALLABLE_INSTANCE_WIDETAG) {
-            /* funcallable-instance might have all descriptor slots
-             * except for the trampoline, which points to an asm routine.
-             * This is not true for self-contained trampoline GFs though. */
-#ifdef LISP_FEATURE_EXECUTABLE_FUNINSTANCES
-            page_type = PAGE_TYPE_CODE, region = code_region;
-#else
-            struct layout* layout = (void*)native_pointer(funinstance_layout(FUNCTION(object)));
-            if (layout && (layout_flags(layout) & STRICTLY_BOXED_FLAG))
-                page_type = PAGE_TYPE_BOXED, region = boxed_region;
-#endif
-        } else {
-            /* Closures can always go on strictly boxed pages even though the
-             * underlying function is (possibly) an untagged pointer.
-             * When a closure is scavenged as a root, it can't need to fix the
-             * value in closure->fun because that function has to be _older_ than
-             * (or the same gen as) the closure. So if it's older, then it's not
-             * in from_space. But what if it's the same? It's still not in
-             * from_space, because the closure and its function have
-             * generation >= (1+from_space) to be generational roots */
-            page_type = PAGE_TYPE_BOXED, region = boxed_region;
-        }
-        copy = gc_copy_object(object, 1+SHORT_BOXED_NWORDS(*fun), region, page_type);
-        gc_assert(copy != object);
-#ifdef LISP_FEATURE_EXECUTABLE_FUNINSTANCES
-        if (widetag == FUNCALLABLE_INSTANCE_WIDETAG) {
-            struct funcallable_instance* old = (void*)native_pointer(object);
-            struct funcallable_instance* new = (void*)native_pointer(copy);
-            if (old->trampoline == (lispobj)&old->instword1)
-                new->trampoline = (lispobj)&new->instword1;
-        }
-#endif
-        set_forwarding_pointer(fun, copy);
-    }
-    if (copy != object) *where = copy;
-    CHECK_COPY_POSTCONDITIONS(copy, FUN_POINTER_LOWTAG);
-    return 1;
-}
-
-static lispobj trans_code_blob(lispobj object)
-{
-    return make_lispobj(trans_code((struct code *)native_pointer(object)),
-                        OTHER_POINTER_LOWTAG);
-}
-
-static sword_t size_code_blob(lispobj *where)
-{
-    return code_total_nwords((struct code*)where);
 }
 
 /* Closures hold a pointer to the raw simple-fun entry address instead of the
