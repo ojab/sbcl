@@ -463,7 +463,7 @@ pub unsafe extern "C" fn test_weak_triggers(
     }
 }
 
-unsafe extern "C" fn taggedptr_alivep(obj: Lispobj) -> bool {
+pub(crate) unsafe extern "C" fn taggedptr_alivep(obj: Lispobj) -> bool {
     // SAFETY: reads GC globals.
     unsafe {
         let page = find_page_index(obj as *mut c_void);
@@ -2157,6 +2157,62 @@ pub unsafe extern "C" fn scav_instance_pointer(where_: *mut Lispobj, object: Lis
     }
 }
 
+
+#[unsafe(no_mangle)]
+pub static mut gc_activitylog_file: *mut libc::FILE = core::ptr::null_mut();
+
+/// `gc_activitylog`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_activitylog() -> *mut libc::FILE {
+    // SAFETY: standard C stdio, guarded by the C-compatible static.
+    unsafe {
+        if gc_activitylog_file.is_null() {
+            gc_activitylog_file = libc::fopen(c"gc-action.log".as_ptr(), c"w".as_ptr());
+            libc::fprintf(
+                crate::os_common::sb_stderr(),
+                c"opened gc-action.log\n".as_ptr(),
+            );
+        }
+        gc_activitylog_file
+    }
+}
+
+/// `bindingstack_syms_fix`: a no-op with SB-THREAD, where the symbol half is
+/// a TLS index rather than a descriptor.
+#[unsafe(no_mangle)]
+pub extern "C" fn bindingstack_syms_fix() {}
+
+unsafe extern "C" fn weak_key_alivep(key: Lispobj, _value: Lispobj) -> c_int {
+    unsafe { (!is_lisp_pointer(key) || taggedptr_alivep(key)) as c_int }
+}
+unsafe extern "C" fn weak_value_alivep(_key: Lispobj, value: Lispobj) -> c_int {
+    unsafe { (!is_lisp_pointer(value) || taggedptr_alivep(value)) as c_int }
+}
+unsafe extern "C" fn weak_and_alivep(key: Lispobj, value: Lispobj) -> c_int {
+    unsafe {
+        ((!is_lisp_pointer(key) || taggedptr_alivep(key))
+            && (!is_lisp_pointer(value) || taggedptr_alivep(value))) as c_int
+    }
+}
+unsafe extern "C" fn weak_or_alivep(key: Lispobj, value: Lispobj) -> c_int {
+    unsafe {
+        if !is_lisp_pointer(key) || !is_lisp_pointer(value) {
+            1
+        } else {
+            (taggedptr_alivep(key) || taggedptr_alivep(value)) as c_int
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub static mut weak_ht_alivep_funs:
+    [Option<unsafe extern "C" fn(Lispobj, Lispobj) -> c_int>; 4] = [
+    Some(weak_and_alivep),
+    Some(weak_key_alivep),
+    Some(weak_value_alivep),
+    Some(weak_or_alivep),
+];
+
 /// `sized_widetag_p`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sized_widetag_p(widetag: u8) -> bool {
@@ -2399,8 +2455,6 @@ unsafe extern "C" {
     fn sb_symbol_linkage_index(obj: Lispobj) -> c_int;
     fn sb_fdefn_linkage_index(where_: *mut Lispobj) -> c_int;
     fn sb_scav_linkage_cell(index: c_int);
-    static mut weak_ht_alivep_funs:
-        [Option<unsafe extern "C" fn(Lispobj, Lispobj) -> c_int>; 4];
     fn enliven_immobile_obj(ptr: *mut Lispobj, rescan: c_int);
     fn sb_gc_cons_alloc(nbytes: isize) -> *mut c_void;
     fn sb_current_thread() -> *mut c_void;

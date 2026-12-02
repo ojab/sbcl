@@ -53,16 +53,12 @@
 #include "murmur_hash.h"
 #include "incremental-compact.h"
 
-size_t dynamic_space_size = DEFAULT_DYNAMIC_SPACE_SIZE;
-
-uword_t gc_copied_nwords, gc_in_situ_live_nwords;
 
 /* If sb_sprof_enabled was used and the data are not in the final form
  * (in the *SAMPLES* instance) then all code remains live.
  * This is a weaker constraint than 'pin_all_dynamic_space_code'
  * because the latter implies that all code is not potential garbage and not
  * movable, whereas this only implies not potential garbage */
-int sb_sprof_enabled;
 
 // "Transport" functions are responsible for deciding where to copy an object
 // and how many bytes to copy (usually the sizing function is inlined into the
@@ -74,10 +70,6 @@ int sb_sprof_enabled;
 //    it copied while laying out a chain of consecutive conses.
 //  - trans_code() is responsible for leaving FPs for both the code object
 //    AND all embedded functions.
-struct weak_pointer *weak_pointer_chain = WEAK_POINTER_CHAIN_END;
-struct cons *weak_vectors;
-
-size_t bytes_consed_between_gcs = 12*1024*1024;
 
 void scav1(lispobj*, lispobj);
 static inline void check_shadow_bits(__attribute__((unused)) lispobj* v) {}
@@ -142,45 +134,12 @@ sword_t scav_weakptr(lispobj*, lispobj); lispobj trans_weakptr(lispobj); sword_t
  */
 //// General boxed object scav/trans/size functions
 
-FILE *gc_activitylog_file;
-FILE *gc_activitylog()
-{
-    char *pathname = "gc-action.log";
-    if (!gc_activitylog_file) {
-        gc_activitylog_file = fopen(pathname, "w");
-        fprintf(stderr, "opened %s\n", pathname);
-    }
-    return gc_activitylog_file;
-}
-
-/* Update the 'symbol' half of each binding: follow a forwarding pointer if the
- * symbol moved, but never liven it. Must run after scavenge_newspace() reaches its
- * fixpoint. With #+sb-thread, 'symbol' is a TLS index, so this is a no-op. */
-void bindingstack_syms_fix(void)
-{
-#ifndef LISP_FEATURE_SB_THREAD
-    struct thread* th;
-    for_each_thread(th) { /* 'all' is exactly one */
-        struct binding *binding = (struct binding*)th->binding_stack_start;
-        lispobj *end = get_binding_stack_pointer(th);
-        for ( ; (lispobj*)binding < end; ++binding ) {
-            if (is_lisp_pointer(binding->symbol) &&
-                forwarding_pointer_p(native_pointer(binding->symbol)))
-                binding->symbol =
-                  forwarding_pointer_value(native_pointer(binding->symbol));
-        }
-    }
-#endif
-}
-
 /* Closures hold a pointer to the raw simple-fun entry address instead of the
  * tagged object so that a native call instruction can be used more easily */
 
 /*
  * instances
  */
-
-int n_unboxed_instances;
 
 /* If there are no raw words then we want to use a BOXED page if the instance
  * length is small. Or if there are only raw words and immediates, then use UNBOXED.
@@ -298,47 +257,6 @@ lispobj decode_fdefn_rawfun(struct fdefn* fdefn) {
  * processed automatically; only the yougest generation is GC'd by
  * default. On the other hand, all applications will need an
  * occasional full GC anyway, so it's not that bad either.  */
-struct hash_table *weak_hash_tables = NULL;
-struct hopscotch_table weak_objects; // other than weak pointers
-
-#define HT_ENTRY_LIVENESS_FUN_ARRAY_NAME weak_ht_alivep_funs
-static inline bool pointer_survived_gc_yet(lispobj obj) {
-    return taggedptr_alivep_impl(obj);
-}
-#include "weak-hash-pred.inc"
-
-/* Return the beginning of data in ARRAY (skipping the header and the
- * length) or NULL if it isn't an array of the specified widetag after
- * all. */
-static inline void *get_array_data(lispobj array, int widetag)
-{
-    if (is_lisp_pointer(array) && widetag_of(native_pointer(array)) == widetag)
-        return &(VECTOR(array)->data[0]);
-    lose("bad type: %"OBJ_FMTX" should have widetag %x", array, widetag);
-}
-
-extern uword_t gc_private_cons(uword_t, uword_t);
-
-static inline void add_trigger(lispobj triggering_object, lispobj* plivened_object)
-{
-    if (is_lisp_pointer(*plivened_object)) // Nonpointer objects are ignored
-        hopscotch_put(&weak_objects, triggering_object,
-                      gc_private_cons((uword_t)plivened_object,
-                                       hopscotch_get(&weak_objects,
-                                                     triggering_object, 0)));
-}
-
-int debug_weak_ht = 0;
-static inline void add_kv_triggers(lispobj* pair, int weakness)
-{
-    if (debug_weak_ht) {
-        const char *const strings[3] = {"key","val","key-or-val"}; // {1, 2, 3}
-        fprintf(stderr, "weak %s: <%"OBJ_FMTX",%"OBJ_FMTX">\n",
-                strings[weakness-1], pair[0], pair[1]);
-    }
-    if (weakness & 1) add_trigger(pair[0], &pair[1]);
-    if (weakness & 2) add_trigger(pair[1], &pair[0]);
-}
 
 /* This is essentially a set join operation over the set of all live objects
  * against the set of watched objects.
@@ -364,18 +282,6 @@ static inline void add_kv_triggers(lispobj* pair, int weakness)
 
 /* Call 'predicate' on each triggering object, and if it returns 1, then call
  * 'mark' on each livened object, or use scav1() if 'mark' is null */
-int finalizer_thread_runflag = 1;
-#ifdef LISP_FEATURE_SB_THREAD
-
-#ifdef LISP_FEATURE_WIN32
-CRITICAL_SECTION finalizer_mutex;
-CONDITION_VARIABLE finalizer_condvar;
-#else
-pthread_mutex_t finalizer_mutex = PTHREAD_MUTEX_INITIALIZER;
-pthread_cond_t finalizer_condvar = PTHREAD_COND_INITIALIZER;
-#endif
-#endif
-
 #ifdef TRACE_MMAP_SYSCALLS
 extern FILE* mmgr_debug_logfile;
 void set_page_type_impl(struct page* pte, int newval)

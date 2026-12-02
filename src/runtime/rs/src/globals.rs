@@ -155,6 +155,33 @@ pub extern "C" fn globals_init() {
     }
 }
 
+// The remaining gc-common globals.  C code still reads and writes these by
+// name; the weak-object table is zero-initialized and later passed to
+// hopscotch_create by gc_common_init.
+#[unsafe(no_mangle)]
+pub static mut dynamic_space_size: usize =
+    crate::genesis::DEFAULT_DYNAMIC_SPACE_SIZE as usize;
+#[unsafe(no_mangle)]
+pub static mut gc_copied_nwords: usize = 0;
+#[unsafe(no_mangle)]
+pub static mut gc_in_situ_live_nwords: usize = 0;
+#[unsafe(no_mangle)]
+pub static mut sb_sprof_enabled: core::ffi::c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut bytes_consed_between_gcs: usize = 12 * 1024 * 1024;
+#[unsafe(no_mangle)]
+pub static mut weak_pointer_chain: *mut core::ffi::c_void =
+    core::ptr::without_provenance_mut(1);
+#[unsafe(no_mangle)]
+pub static mut weak_vectors: *mut core::ffi::c_void = core::ptr::null_mut();
+#[unsafe(no_mangle)]
+pub static mut weak_hash_tables: *mut core::ffi::c_void = core::ptr::null_mut();
+#[unsafe(no_mangle)]
+pub static mut weak_objects: core::mem::MaybeUninit<crate::hopscotch::HopscotchTable> =
+    core::mem::MaybeUninit::uninit();
+#[unsafe(no_mangle)]
+pub static mut n_unboxed_instances: core::ffi::c_int = 0;
+
 #[cfg(test)]
 mod tests {
     use super::*;

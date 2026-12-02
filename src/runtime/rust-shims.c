@@ -111,6 +111,12 @@ void sb_ensure_cons_region_closed(void)
 }
 #endif
 
+int finalizer_thread_runflag = 1;
+#ifdef LISP_FEATURE_SB_THREAD
+pthread_mutex_t finalizer_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t finalizer_condvar = PTHREAD_COND_INITIALIZER;
+#endif
+
 #if defined(LISP_FEATURE_SB_THREAD) && defined(LISP_FEATURE_GCC_TLS) \
     && !defined(LISP_FEATURE_WIN32)
 /* globals.c's threaded residue.  The Rust crate owns every global in that
