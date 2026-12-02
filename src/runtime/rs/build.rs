@@ -310,6 +310,8 @@ fn main() {
         "ALIEN_LINKAGE_TABLE_ENTRY_SIZE",
         "HAVE_GC_STW_SIGNAL",
         "DSD_RAW_TYPE_MASK",
+        "FDEFN_SIZE",
+        "SYMBOL_SIZE",
         "WEAK_POINTER_SIZE",
         "VECTOR_ALLOC_MIXED_REGION_BIT",
         "ARRAY_RANK_POSITION",

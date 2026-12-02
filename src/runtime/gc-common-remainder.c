@@ -113,6 +113,10 @@ void sb_set_instance_layout(lispobj *where, lispobj layout)
 sword_t scav_closure(lispobj*, lispobj);
 sword_t scav_instance(lispobj*, lispobj); sword_t size_instance(lispobj*);
 sword_t scav_funinstance(lispobj*, lispobj);
+sword_t scav_symbol(lispobj*, lispobj); lispobj trans_symbol(lispobj); sword_t size_symbol(lispobj*);
+sword_t scav_fdefn(lispobj*, lispobj); lispobj trans_fdefn(lispobj); sword_t size_fdefn(lispobj*);
+sword_t scav_other_pointer(lispobj*, lispobj);
+lispobj trans_lose(lispobj); sword_t size_lose(lispobj*);
 sword_t scav_boxed(lispobj*, lispobj); sword_t size_boxed(lispobj*);
 sword_t scav_short_boxed(lispobj*, lispobj); sword_t size_short_boxed(lispobj*);
 lispobj trans_boxed(lispobj);
@@ -458,26 +462,6 @@ scav_instance_pointer(lispobj *where, lispobj object)
  * scavenging and transporting other pointers
  */
 
-static sword_t
-scav_other_pointer(lispobj *where, lispobj object)
-{
-    gc_dcheck(lowtag_of(object) == OTHER_POINTER_LOWTAG);
-
-    /* Object is a pointer into from space - not FP. */
-    lispobj *first_pointer = (lispobj *)(object - OTHER_POINTER_LOWTAG);
-    int tag = widetag_of(first_pointer);
-    lispobj copy = transother[other_immediate_lowtag_p(tag)?tag>>2:0](object);
-
-    // If the object was large, then instead of transporting it,
-    // gencgc might simply promote the pages and return the same pointer.
-    // That decision is made in copy_potential_large_object().
-    if (copy != object) {
-        set_forwarding_pointer(first_pointer, copy);
-        *where = copy;
-    }
-    CHECK_COPY_POSTCONDITIONS(copy, OTHER_POINTER_LOWTAG);
-    return 1;
-}
 
 /*
  * immediate, boxed, and unboxed objects
@@ -513,6 +497,20 @@ static void scav_linkage_cell(int linkage_index)
     if (new != taggedptr) linkage_space[linkage_index] = new + (entrypoint - taggedptr);
 }
 #endif
+int sb_symbol_linkage_index(lispobj obj)
+{
+    return symbol_linkage_index(SYMBOL(obj));
+}
+int sb_fdefn_linkage_index(lispobj *where)
+{
+    return fdefn_linkage_index((struct fdefn *)where);
+}
+void sb_scav_linkage_cell(int index) { scav_linkage_cell(index); }
+lispobj sb_transother_call(unsigned index, lispobj object)
+{
+    return transother[index](object);
+}
+
 void scav_code_linkage_cells(__attribute__((unused)) struct code* c)
 {
 #ifdef LISP_FEATURE_LINKAGE_SPACE
@@ -540,40 +538,6 @@ void scav_code_linkage_cells(__attribute__((unused)) struct code* c)
 #endif
 }
 
-static sword_t scav_symbol(lispobj *where,
-                           __attribute__((unused)) lispobj header) {
-    struct symbol* s = (void*)where;
-#ifdef LISP_FEATURE_64_BIT
-# ifdef LISP_FEATURE_LINKAGE_SPACE
-    // Skip the hash slot, it isn't a tagged descriptor
-    scavenge(&s->value, 3); // value, fdefn, info
-    scav_linkage_cell(symbol_linkage_index(s));
-# else
-    /* The first 4 slots of a symbol are all boxed words, but vary in meaning
-     * based on #+relocatable-static-space. Scanning the hash is harmless - though
-     * unnecessary - at present, since it is of descriptor nature, be it fixnum,
-     * or NIL in the case of NIL. Though there is little or no benefit to gaining
-     * 1 bit, we could make hash a raw slot in which case we'd have to use care
-     * to avoid reading it. trace-object.inc uses three separate operations */
-    scavenge(where + 1, 4);
-# endif
-    lispobj name = decode_symbol_name(s->name);
-    lispobj new = name;
-    scavenge(&new, 1);
-    if (new != name) set_symbol_name(s, new);
-#else
-    scavenge(&s->fdefn, 4); // fdefn, value, info, name
-#endif
-    return ALIGN_UP(SYMBOL_SIZE, 2);
-}
-static lispobj trans_symbol(lispobj object) {
-    return gc_copy_object(object, ALIGN_UP(SYMBOL_SIZE,2),
-                          small_mixed_region, PAGE_TYPE_SMALL_MIXED);
-}
-static sword_t size_symbol(lispobj __attribute__((unused)) *where) {
-    return ALIGN_UP(SYMBOL_SIZE,2);
-}
-
 lispobj decode_fdefn_rawfun(struct fdefn* fdefn) {
 #ifdef LISP_FEATURE_LINKAGE_SPACE
     extern lispobj entrypoint_taggedptr(uword_t);
@@ -587,30 +551,6 @@ lispobj decode_fdefn_rawfun(struct fdefn* fdefn) {
         return 0;
     return raw_addr - FUN_RAW_ADDR_OFFSET;
 #endif
-}
-
-static sword_t
-scav_fdefn(lispobj *where, lispobj __attribute__((unused)) object)
-{
-    struct fdefn *fdefn = (struct fdefn *)where;
-#ifdef LISP_FEATURE_LINKAGE_SPACE
-    scavenge(where + 2, 2); // 'name' and 'fun'
-    scav_linkage_cell(fdefn_linkage_index(fdefn));
-#else
-    scavenge(where + 1, 2); // 'name' and 'fun'
-    lispobj obj = decode_fdefn_rawfun(fdefn);
-    lispobj new = obj;
-    scavenge(&new, 1);
-    if (new != obj) fdefn->raw_addr += (sword_t)(new - obj);
-#endif
-    // Payload length is not computed from the header
-    return FDEFN_SIZE;
-}
-static lispobj trans_fdefn(lispobj object) {
-    return gc_copy_object(object, FDEFN_SIZE, small_mixed_region, PAGE_TYPE_SMALL_MIXED);
-}
-static sword_t size_fdefn(lispobj __attribute__((unused)) *where) {
-    return FDEFN_SIZE;
 }
 
 /* Hash tables */
@@ -931,22 +871,6 @@ scav_vector_t(lispobj *where, lispobj header)
 /*
  * initialization
  */
-
-static lispobj
-trans_lose(lispobj object)
-{
-    lose("no transport function for object %p (widetag %#x)",
-         (void*)object, widetag_of(native_pointer(object)));
-    return NIL; /* bogus return value to satisfy static type checking */
-}
-
-static sword_t
-size_lose(lispobj *where)
-{
-    lose("no size function for object at %p (widetag %#x)",
-         (void*)where, widetag_of(where));
-    return 1; /* bogus return value to satisfy static type checking */
-}
 
 bool sized_widetag_p(unsigned char widetag) {
     return sizetab[widetag] != size_lose;

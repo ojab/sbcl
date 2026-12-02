@@ -46,8 +46,8 @@ use crate::genesis::{
     GENCGC_PAGE_BYTES, INSTANCE_DATA_START, INSTANCE_POINTER_LOWTAG,
     LIST_POINTER_LOWTAG, LOWTAG_MASK, MAXIMUM_BIGNUM_LENGTH, N_FIXNUM_TAG_BITS,
     N_LOWTAG_BITS, N_WIDETAG_BITS, OTHER_POINTER_LOWTAG, PSEUDO_STATIC_GENERATION,
-    SHORT_HEADER_MAX_WORDS, VECTOR_ALLOC_MIXED_REGION_BIT, WEAK_POINTER_SIZE,
-    flag_VectorWeak,
+    FDEFN_SIZE, SHORT_HEADER_MAX_WORDS, SYMBOL_SIZE, VECTOR_ALLOC_MIXED_REGION_BIT,
+    WEAK_POINTER_SIZE, flag_VectorWeak,
     SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG, SIMPLE_BASE_STRING_WIDETAG,
     SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, UNBOUND_MARKER_WIDETAG,
     WEAK_POINTER_WIDETAG, WIDETAG_MASK,
@@ -1686,6 +1686,84 @@ pub unsafe extern "C" fn scav_funinstance(where_: *mut Lispobj, header: Lispobj)
     }
 }
 
+
+/// `scav_symbol` / `trans_symbol` / `size_symbol`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_symbol(where_: *mut Lispobj, _header: Lispobj) -> isize {
+    // SAFETY: WHERE is a symbol header.
+    unsafe {
+        scavenge(where_.add(2), 3);
+        let tagged = make_lispobj(where_ as *const u8, OTHER_POINTER_LOWTAG);
+        sb_scav_linkage_cell(sb_symbol_linkage_index(tagged));
+        let name_slot = where_.add(5);
+        let name = *name_slot;
+        let mut new_name = name;
+        scavenge(&mut new_name, 1);
+        if new_name != name {
+            *name_slot = new_name;
+        }
+        align_up(SYMBOL_SIZE as usize, 2) as isize
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_symbol(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded symbol.
+    unsafe { copy_small_mixed(object, align_up(SYMBOL_SIZE as usize, 2)) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_symbol(_where: *mut Lispobj) -> isize {
+    align_up(SYMBOL_SIZE as usize, 2) as isize
+}
+
+/// `scav_fdefn` / `trans_fdefn` / `size_fdefn`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_fdefn(where_: *mut Lispobj, _object: Lispobj) -> isize {
+    // SAFETY: WHERE is an fdefn header.
+    unsafe {
+        scavenge(where_.add(2), 2);
+        sb_scav_linkage_cell(sb_fdefn_linkage_index(where_));
+        FDEFN_SIZE as isize
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_fdefn(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded fdefn.
+    unsafe { copy_small_mixed(object, FDEFN_SIZE as usize) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_fdefn(_where: *mut Lispobj) -> isize {
+    FDEFN_SIZE as isize
+}
+
+/// `scav_other_pointer`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_other_pointer(where_: *mut Lispobj, object: Lispobj) -> isize {
+    // SAFETY: OBJECT is an unforwarded other-pointer.
+    unsafe {
+        let first_pointer = (object - OTHER_POINTER_LOWTAG as Lispobj) as *mut Lispobj;
+        let tag = widetag_of(first_pointer as *const u8);
+        let index = if tag & 3 == 1 { tag >> 2 } else { 0 };
+        let copy = sb_transother_call(index, object);
+        if copy != object {
+            crate::support::set_forwarding_pointer(first_pointer as *mut u8, copy);
+            *where_ = copy;
+        }
+        1
+    }
+}
+
+/// `trans_lose`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_lose(_object: Lispobj) -> Lispobj {
+    lose(b"no transport function for object\0")
+}
+
+/// `size_lose`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_lose(_where: *mut Lispobj) -> isize {
+    lose(b"no size function for object\0")
+}
+
 /// `gc_common_init`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_common_init() {
@@ -1912,6 +1990,10 @@ unsafe extern "C" {
     fn sb_copy_potential_large_object(object: Lispobj, nwords: isize, region: *mut c_void, page_type: c_int) -> Lispobj;
     fn sb_copy_unboxed_object(object: Lispobj, nwords: isize) -> Lispobj;
     fn sb_set_instance_layout(where_: *mut Lispobj, layout: Lispobj);
+    fn sb_symbol_linkage_index(obj: Lispobj) -> c_int;
+    fn sb_fdefn_linkage_index(where_: *mut Lispobj) -> c_int;
+    fn sb_scav_linkage_cell(index: c_int);
+    fn sb_transother_call(index: u32, object: Lispobj) -> Lispobj;
     fn enliven_immobile_obj(ptr: *mut Lispobj, rescan: c_int);
     fn sb_gc_cons_alloc(nbytes: isize) -> *mut c_void;
     fn sb_current_thread() -> *mut c_void;
