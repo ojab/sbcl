@@ -29,6 +29,7 @@ use crate::offsets::{
     OFFSET_GENERATION__BYTES_ALLOCATED, NUM_GENERATIONS,
     PAGE_TYPE_BOXED, PAGE_TYPE_MASK, POST_GC_FNAME_INDEX, SIZEOF_GENERATION,
     HOPSCOTCH_HASH_FUN_DEFAULT, OFFSET_THREAD_INSTANCE___NAME,
+    OTHER_IMMEDIATE_0_LOWTAG, SIZEOF_BINDING,
     RUN_GC_HOOKS_VALUE_OFFSET, SUB_GC_FNAME_INDEX, TLS_ALLOW_WITH_INTERRUPTS,
     TLS_INTERRUPTS_ENABLED, WORD_SHIFT,
     OFFSET_SOLIST_NODE___NODE_NEXT, OFFSET_SOLIST_NODE__NODE_HASH,
@@ -991,6 +992,54 @@ unsafe fn scavenge_immobile_descriptor(ptr: Lispobj) -> c_int {
     }
 }
 
+/// `heap_scavenge`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn heap_scavenge(start: *mut Lispobj, end: *mut Lispobj) {
+    // SAFETY: [START, END) is a heap region that may contain object headers.
+    unsafe {
+        let mut object_ptr = start;
+        while object_ptr < end {
+            let object = *object_ptr;
+            if ((object & LOWTAG_MASK as Lispobj) & 3)
+                == OTHER_IMMEDIATE_0_LOWTAG as Lispobj
+            {
+                let nwords = sb_scavtab_call(header_widetag(object), object_ptr, object);
+                object_ptr = object_ptr.add(nwords as usize);
+            } else {
+                gc_scav_pair(object_ptr);
+                object_ptr = object_ptr.add(2);
+            }
+        }
+        if object_ptr != end {
+            lose(b"heap_scavenge failure\0");
+        }
+    }
+}
+
+/// `bindingstack_vals_visit`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bindingstack_vals_visit(
+    where_: *mut Lispobj,
+    end: *mut Lispobj,
+    fun: Option<unsafe extern "C" fn(Lispobj)>,
+) {
+    // SAFETY: [WHERE, END) is the binding stack.
+    unsafe {
+        let mut binding = where_ as *mut u8;
+        while (binding as *mut Lispobj) < end {
+            let value = *(binding as *mut Lispobj);
+            if is_lisp_pointer(value) {
+                if let Some(fun) = fun {
+                    fun(value);
+                } else {
+                    scav1(binding as *mut Lispobj, value);
+                }
+            }
+            binding = binding.add(SIZEOF_BINDING);
+        }
+    }
+}
+
 /// `descriptors_scavenge`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn descriptors_scavenge(
@@ -1265,6 +1314,7 @@ unsafe extern "C" {
     fn sb_ensure_non_ptr_word_writable(addr: *mut c_void);
     fn sb_ensure_cons_region_closed();
     fn sb_scav_ptr(index: u32, where_: *mut Lispobj, object: Lispobj) -> isize;
+    fn sb_scavtab_call(widetag: u32, where_: *mut Lispobj, object: Lispobj) -> isize;
     fn enliven_immobile_obj(ptr: *mut Lispobj, rescan: c_int);
     fn sb_current_thread() -> *mut c_void;
     fn fake_foreign_function_call(context: *mut c_void);

@@ -98,6 +98,10 @@ sword_t sb_scav_ptr(unsigned index, lispobj *where, lispobj object)
     return scav_ptr[index](where, object);
 }
 void scav1(lispobj*, lispobj);
+sword_t sb_scavtab_call(unsigned widetag, lispobj *where, lispobj object)
+{
+    return scavtab[widetag](where, object);
+}
 
 /* Fixup the pointer in 'object' which is stored at *addr.
  * That is, rewrite *addr if (and only if) 'object' got moved.
@@ -147,72 +151,6 @@ FILE *gc_activitylog()
     return gc_activitylog_file;
 }
 
-// Scavenge a block of memory from 'start' to 'end'
-// that may contain object headers.
-void heap_scavenge(lispobj *start, lispobj *end)
-{
-    lispobj *object_ptr;
-
-    for (object_ptr = start; object_ptr < end;) {
-        lispobj object = *object_ptr;
-        if (GC_LOGGING) fprintf(gc_activitylog(), "o %p\n", object_ptr);
-        if (other_immediate_lowtag_p(object)) {
-#ifdef GC_DEBUG
-            /* This check for scav_lose() isn't strictly necessary,
-             * but a failure here is often clearer than ending up in
-             * scav_lose without knowing the [start,end] */
-            if (scavtab[header_widetag(object)] == scav_lose) lose("Losing @ %p", object_ptr);
-#endif
-            /* It's some sort of header object or another. */
-            object_ptr += (scavtab[header_widetag(object)])(object_ptr, object);
-        } else {  // it's a cons
-            gc_scav_pair(object_ptr);
-            object_ptr += 2;
-        }
-    }
-    // This assertion is usually the one that fails when something
-    // is subtly wrong with the heap, so definitely always do it.
-    if (object_ptr != end)
-        lose("heap_scavenge failure: Final object pointer %p, start %p, end %p",
-             object_ptr, start, end);
-}
-
-/* If 'fun' is provided, then call it on each livened object,
- * otherwise use scav1() */
-void bindingstack_vals_visit(lispobj* where, lispobj* end, void (*fun)(lispobj))
-{
-    /* The binding stack consists of pairs of words, each holding a value and
-     * either a TLS index (if threads), or symbol (if no threads).
-     * Here we scavenge only the 'value' half of a struct binding.
-     *
-     * Were the TLS index scavenged, it can never cause a symbol to move,
-     * let alone be considered live. So we are bug-for-bug compatible regardless
-     * of +/- sb-thread if a symbol would otherwise be garbage at this point.
-     * As a practical matter, it is technically impossible for a symbol's only
-     * reason for livenesss to be the binding stack. Nonetheless it is best to
-     * enforce behavioral consistency whether or not the platform has threads.
-     *
-     * Bindings of compile-time known symbols is fairly easy to reason about.
-     * Code headers point to symbols, therefore code objects retains symbols.
-     * The edge case of a PROGV binding of a freshly made symbol (via MAKE-SYMBOL)
-     * is interesting. Indeed we preserve the symbol because PROGV places a reference
-     * on the control stack, thereby either pinning or scavenging as the case may be.
-     * If it did not, we would need a map from TLS index to symbol, updated if
-     * a symbol moves, allowing death of a symbol only when no binding entry
-     * mentions that index. Such complication is unnecessary at present.
-     */
-    struct binding* binding = (struct binding*)where;
-    if (fun) { // call the specified function
-        for ( ; (lispobj*)binding < end; ++binding )
-            if (is_lisp_pointer(binding->value))
-                fun(binding->value);
-
-    } else {   // call scav1
-        for ( ; (lispobj*)binding < end; ++binding )
-            if (is_lisp_pointer(binding->value))
-                scav1(&binding->value, binding->value);
-    }
-}
 /* Update the 'symbol' half of each binding: follow a forwarding pointer if the
  * symbol moved, but never liven it. Must run after scavenge_newspace() reaches its
  * fixpoint. With #+sb-thread, 'symbol' is a TLS index, so this is a no-op. */

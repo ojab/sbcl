@@ -710,6 +710,7 @@ int main(void)
     printf("#define RUST_HEAP_EXHAUSTED_ERROR_FNAME_INDEX %d\n",
            HEAP_EXHAUSTED_ERROR_fname_index);
     printf("#define RUST_PAGE_TYPE_BOXED %d\n", PAGE_TYPE_BOXED);
+    printf("#define RUST_OTHER_IMMEDIATE_0_LOWTAG %d\n", OTHER_IMMEDIATE_0_LOWTAG);
     printf("#define RUST_WORD_SHIFT %d\n", WORD_SHIFT);
     printf("#define RUST_RUN_GC_HOOKS_VALUE_OFFSET %lu\n",
            (unsigned long)((lispobj)RUN_GC_HOOKS - LOWTAG_MASK - STATIC_SPACE_START
