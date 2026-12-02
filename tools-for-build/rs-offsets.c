@@ -290,6 +290,7 @@ int main(void)
      * packages, linkage and TLS, and the constant LISP_T. */
     OFFSET(symbol, fdefn);
     OFFSET(fdefn, bits);
+    OFFSET(verify_state, err_objs);
     /* LISP_T is static_space_start + 0xFFF1F, and static space moves, so
      * only the offset is a constant. */
     printf("#define RUST_LISP_T_OFFSET %lu\n", (uword_t)0xFFF1F);
@@ -549,6 +550,10 @@ int main(void)
     OFFSET(thread_instance, startup_info);
     OFFSET(thread_instance, _visible);
     OFFSET(thread_instance, interruptions);
+    OFFSET(thread_instance, uw_max_stw_pause);
+    OFFSET(thread_instance, uw_sum_stw_pause);
+    OFFSET(thread_instance, uw_ct_stw_pauses);
+    OFFSET(thread_instance, uw_gc_virtual_time);
     OFFSET(thread_instance, waiting_for);
     OFFSET(thread_instance, alloc_histogram);
 #ifdef LISP_FEATURE_UNIX

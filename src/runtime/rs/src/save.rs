@@ -73,7 +73,7 @@ unsafe extern "C" {
     fn zero_all_free_ranges();
     fn untune_asm_routines_for_microarch();
     fn collect_garbage(generation: c_int);
-    fn verify_heap(generation: *mut Lispobj, flags: c_int);
+    fn verify_heap(generation: *mut Lispobj, flags: c_int) -> c_int;
     fn gc_close_thread_regions(thread: *mut c_void, flag: c_int);
     fn gc_close_collector_regions(flag: c_int);
     fn search_for_embedded_core(

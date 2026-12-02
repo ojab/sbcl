@@ -1,6 +1,5 @@
-//! gc-common.c: the first ported group, the permgen remembered set and the
-//! linkage-cell sweep.  The rest of the collector stays in
-//! gc-common-remainder.c until its groups are ported.
+//! gc-common.c: the collector's shared scavenging, transport, weak-object,
+//! linkage, stack-scrubbing and heap-verification code.
 
 #![cfg(all(
     lisp_feature_linux,
@@ -1702,7 +1701,9 @@ pub unsafe extern "C" fn scav_symbol(where_: *mut Lispobj, _header: Lispobj) -> 
     unsafe {
         scavenge(where_.add(2), 3);
         let tagged = make_lispobj(where_ as *const u8, OTHER_POINTER_LOWTAG);
-        sb_scav_linkage_cell(sb_symbol_linkage_index(tagged));
+        scav_linkage_cell(symbol_linkage_index(
+            crate::support::native_pointer(tagged).cast(),
+        ));
         let name_slot = where_.add(5);
         let name = *name_slot;
         let mut new_name = name;
@@ -1729,7 +1730,7 @@ pub unsafe extern "C" fn scav_fdefn(where_: *mut Lispobj, _object: Lispobj) -> i
     // SAFETY: WHERE is an fdefn header.
     unsafe {
         scavenge(where_.add(2), 2);
-        sb_scav_linkage_cell(sb_fdefn_linkage_index(where_));
+        scav_linkage_cell(fdefn_linkage_index(where_));
         FDEFN_SIZE as isize
     }
 }
@@ -2213,6 +2214,643 @@ pub static mut weak_ht_alivep_funs:
     Some(weak_or_alivep),
 ];
 
+
+/// `fdefn_linkage_index`.
+unsafe fn fdefn_linkage_index(fdefn: *const Lispobj) -> c_int {
+    // SAFETY: FDEFN points at an fdefn.
+    unsafe {
+        let bits = *fdefn.cast::<u8>().add(crate::offsets::OFFSET_FDEFN__BITS).cast::<Lispobj>();
+        ((bits >> WORD_SHIFT) & ((1 << crate::offsets::N_LINKAGE_INDEX_BITS) - 1)) as c_int
+    }
+}
+
+/// `symbol_linkage_index`.
+unsafe fn symbol_linkage_index(symbol: *const Lispobj) -> c_int {
+    // SAFETY: SYMBOL points at a symbol.
+    unsafe {
+        if symbol as usize
+            == crate::globals::STATIC_SPACE_START + crate::offsets::NIL_SYMBOL_SLOTS_OFFSET
+        {
+            0
+        } else {
+            fdefn_linkage_index(symbol)
+        }
+    }
+}
+
+/// `scav_linkage_cell`.
+unsafe fn scav_linkage_cell(index: c_int) {
+    // SAFETY: a live, nonzero linkage index names a linkage cell.
+    unsafe {
+        if index == 0 {
+            return;
+        }
+        let entrypoint = *crate::coreparse::linkage_space.add(index as usize);
+        if entrypoint == 0 {
+            return;
+        }
+        let taggedptr =
+            entrypoint - 2 * N_WORD_BYTES as Lispobj + FUN_POINTER_LOWTAG as Lispobj;
+        let mut new = taggedptr;
+        scav1(&mut new, new);
+        if new != taggedptr {
+            *crate::coreparse::linkage_space.add(index as usize) =
+                new + (entrypoint - taggedptr);
+        }
+    }
+}
+
+
+/// `scav_code_linkage_cells`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_code_linkage_cells(code: *mut Lispobj) {
+    // SAFETY: CODE points at a code object header.
+    unsafe {
+        let smallvec_elts = (crate::genesis::GENCGC_PAGE_BYTES as usize
+            - crate::offsets::OFFSET_VECTOR__DATA)
+            / N_WORD_BYTES;
+        let fixups = core::ptr::read_volatile(
+            code.cast::<u8>()
+                .add(crate::offsets::OFFSET_CODE__FIXUPS)
+                .cast::<Lispobj>(),
+        );
+        if fixups == 0 {
+            return;
+        }
+        let name_map = *(crate::globals::STATIC_SPACE_START as *const Lispobj)
+            .add(crate::offsets::LINKAGE_NAME_MAP_VALUE_OFFSET / N_WORD_BYTES);
+        assert_eq!(
+            name_map & (LOWTAG_MASK as Lispobj),
+            OTHER_POINTER_LOWTAG as Lispobj
+        );
+        let outer = crate::support::native_pointer(name_map);
+        let mut unpacker = core::mem::zeroed::<crate::var_io::VarintUnpacker>();
+        crate::var_io::varint_unpacker_init(&mut unpacker, fixups as usize);
+        let mut prev_index = 0i32;
+        loop {
+            let mut delta = 0i32;
+            if crate::var_io::varint_unpack(&mut unpacker, &mut delta) == 0 || delta == 0 {
+                break;
+            }
+            let index = prev_index + delta;
+            prev_index = index;
+            let high = index as u32 as usize / smallvec_elts;
+            let low = index as u32 as usize % smallvec_elts;
+            let smallvec = core::ptr::read_volatile(
+                outer.add(crate::offsets::OFFSET_VECTOR__DATA)
+                    .cast::<Lispobj>()
+                    .add(high),
+            );
+            assert_eq!(
+                smallvec & (LOWTAG_MASK as Lispobj),
+                OTHER_POINTER_LOWTAG as Lispobj
+            );
+            let inner = crate::support::native_pointer(smallvec);
+            scavenge(
+                (inner as *mut u8)
+                    .add(crate::offsets::OFFSET_VECTOR__DATA)
+                    .cast::<Lispobj>()
+                    .add(low),
+                1,
+            );
+        }
+    }
+}
+
+/// `decode_fdefn_rawfun`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn decode_fdefn_rawfun(fdefn: *mut Lispobj) -> Lispobj {
+    // SAFETY: FDEFN points at an fdefn.
+    unsafe {
+        let index = fdefn_linkage_index(fdefn);
+        if index != 0 {
+            entrypoint_taggedptr(*crate::coreparse::linkage_space.add(index as usize))
+        } else {
+            0
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn entrypoint_taggedptr(entrypoint: usize) -> Lispobj;
+}
+
+
+/// `sb_set_instance_layout`: compact instance headers keep the layout in the
+/// low half of the first word.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sb_set_instance_layout(where_: *mut Lispobj, layout: Lispobj) {
+    // SAFETY: WHERE points at an instance header.
+    unsafe { *where_.cast::<u8>().add(4).cast::<u32>() = layout as u32 }
+}
+
+/// `sb_code_text_size`: the unboxed byte count of a code object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sb_code_text_size(code: *mut Lispobj) -> c_int {
+    // SAFETY: CODE points at a code object.
+    unsafe { crate::print::code_text_size(code) as c_int }
+}
+
+
+/// `CONTROL_STACK_RETURN_GUARD_PAGE(th)`, plus one more guard when the
+/// return guard is not currently protected.
+unsafe fn scrub_guard_upper(th: *mut u8) -> usize {
+    // SAFETY: TH is a live thread.
+    unsafe {
+        let start = *th.add(crate::offsets::OFFSET_THREAD__CONTROL_STACK_START)
+            .cast::<usize>();
+        let protected = *th
+            .add(crate::offsets::OFFSET_THREAD__STATE_WORD)
+            .add(crate::offsets::OFFSET_THREAD_STATE_WORD__CONTROL_STACK_GUARD_PAGE_PROTECTED);
+        start
+            + crate::os_common::os_reported_page_size as usize
+            + crate::os_common::os_vm_page_size
+            + if protected != 0 {
+                0
+            } else {
+                crate::os_common::os_vm_page_size
+            }
+    }
+}
+
+unsafe extern "C" {
+    fn arch_scrub_control_stack(guard_upper_bound: usize);
+}
+
+/// `scrub_thread_control_stack`.  Naked so that arch_scrub_control_stack
+/// sees the caller's RSP, exactly as the C's zero-frame tail call does.
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "C" fn scrub_thread_control_stack(th: *mut c_void) {
+    core::arch::naked_asm!(
+        "call {helper}",
+        "mov rdi, rax",
+        "jmp {arch}",
+        helper = sym scrub_guard_upper,
+        arch = sym arch_scrub_control_stack,
+    )
+}
+
+/// `scrub_control_stack`.
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "C" fn scrub_control_stack() {
+    core::arch::naked_asm!(
+        "call {current}",
+        "mov rdi, rax",
+        "jmp {scrub}",
+        current = sym sb_current_thread,
+        scrub = sym scrub_thread_control_stack,
+    )
+}
+
+/// `scrub_control_stacks`, for the C-stack build: scrub this thread's stack.
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "C" fn scrub_control_stacks() {
+    core::arch::naked_asm!(
+        "lea rax, [rip + {flag}]",
+        "cmp byte ptr [rax], 0",
+        "je 2f",
+        "jmp {scrub}",
+        "2:",
+        "ret",
+        flag = sym conservative_stack,
+        scrub = sym scrub_control_stack,
+    )
+}
+
+unsafe extern "C" {
+    #[allow(non_upper_case_globals)]
+    static mut conservative_stack: u8;
+}
+
+/// `addr_to_card_index`.
+unsafe fn addr_to_card_index(addr: usize) -> usize {
+    // SAFETY: the card table mask and marks are initialized at startup.
+    unsafe {
+        (addr >> crate::genesis::GENCGC_CARD_SHIFT) & gc_card_table_mask
+    }
+}
+
+/// `page_to_card_index`.
+unsafe fn page_to_card_index(page: usize) -> usize {
+    unsafe { addr_to_card_index(crate::globals::DYNAMIC_SPACE_START + page * GENCGC_PAGE_BYTES as usize) }
+}
+
+unsafe fn cardseq_all_marked_nonsticky(card: usize) -> bool {
+    // SAFETY: CARD indexes the card-mark array.
+    unsafe {
+        let mark = gc_card_mark.add(card).cast::<u64>();
+        (mark.read() | mark.add(1).read() | mark.add(2).read() | mark.add(3).read()) == 0
+    }
+}
+
+unsafe fn cardseq_any_marked(card: usize) -> bool {
+    // SAFETY: CARD indexes the card-mark array.
+    unsafe {
+        let mark = gc_card_mark.add(card).cast::<u64>();
+        (mark.read() & mark.add(1).read() & mark.add(2).read() & mark.add(3).read())
+            != u64::MAX
+    }
+}
+
+/// `page_card_mark_string`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn page_card_mark_string(page: usize, result: *mut c_char) -> *mut c_char {
+    // SAFETY: RESULT has room for CARDS_PER_PAGE+1 bytes.
+    unsafe {
+        let card = page_to_card_index(page);
+        if cardseq_all_marked_nonsticky(card) {
+            *result = b'*' as c_char;
+            *result.add(1) = 0;
+        } else if !cardseq_any_marked(card) {
+            *result = b'-' as c_char;
+            *result.add(1) = 0;
+        } else {
+            let marks = gc_card_mark.add(card);
+            for i in 0..(GENCGC_PAGE_BYTES / GENCGC_CARD_BYTES) as usize {
+                let c = match *marks.add(i) {
+                    0 => b'*',
+                    2 => b'S',
+                    0xff => b'-',
+                    _ => b'?',
+                };
+                *result.add(i) = c as c_char;
+            }
+            *result.add((GENCGC_PAGE_BYTES / GENCGC_CARD_BYTES) as usize) = 0;
+        }
+        result
+    }
+}
+
+/// `dump_completely_p`.
+unsafe fn dump_completely_p(obj: *mut Lispobj, state: *mut c_void) -> bool {
+    // SAFETY: STATE is null or a verify_state.
+    unsafe {
+        if state.is_null() {
+            let pg = find_page_index(obj.cast());
+            return (10470..=10485).contains(&pg);
+        }
+        let errs = state
+            .cast::<u8>()
+            .add(crate::offsets::OFFSET_VERIFY_STATE__ERR_OBJS)
+            .cast::<Lispobj>();
+        (0..5).any(|i| errs.add(i).read() == obj as Lispobj)
+    }
+}
+
+/// `nth_interrupt_context`.
+unsafe fn nth_interrupt_context(thread: *const c_void, n: c_int) -> *mut c_void {
+    // SAFETY: THREAD is live and N is in range.
+    unsafe {
+        let base = (thread as *const u8)
+            .add(crate::globals::dynamic_values_bytes as usize)
+            .add(crate::offsets::OFFSET_EXTRA_THREAD_DATA__SIGCONTEXTS)
+            .cast::<*mut c_void>();
+        *base.add(n as usize)
+    }
+}
+
+/// `hexdump_control_stacks`.
+unsafe fn hexdump_control_stacks(approximate_stackptr: *mut c_void, stream: *mut libc::FILE) {
+    // SAFETY: the thread list is stable while the world is stopped.
+    unsafe {
+        let mut th = crate::globals::all_threads;
+        while !th.is_null() {
+            let state = *(th as *const u8)
+                .add(crate::offsets::OFFSET_THREAD__STATE_WORD)
+                .add(crate::offsets::OFFSET_THREAD_STATE_WORD__STATE);
+            if state as Lispobj != crate::offsets::STATE_DEAD as Lispobj {
+                let stackptr = if th == sb_current_thread() {
+                    approximate_stackptr as *mut Lispobj
+                } else {
+                    let ici = fixnum_value(crate::alloc::read_tls(
+                        th,
+                        crate::offsets::FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX,
+                    )) as c_int
+                        - 1;
+                    let c = nth_interrupt_context(th, ici);
+                    *crate::x86_64_linux_os::os_context_register_addr(
+                        c,
+                        crate::offsets::REG_SP as c_int,
+                    ) as *mut Lispobj
+                };
+                let mut where_ = *(th as *const u8)
+                    .add(crate::offsets::OFFSET_THREAD__CONTROL_STACK_END)
+                    .cast::<*mut Lispobj>();
+                libc::fprintf(stream, c"\nThread @ %p\n".as_ptr(), th);
+                where_ = where_.sub(1);
+                while where_ >= stackptr {
+                    let word = *where_;
+                    if !fixnump(word) && crate::os_common::gc_managed_addr_p(word) {
+                        libc::fprintf(stream, c"  %p: %lx\n".as_ptr(), where_, word);
+                    }
+                    where_ = where_.sub(1);
+                }
+            }
+            th = *(th as *const u8)
+                .add(crate::offsets::OFFSET_THREAD__NEXT)
+                .cast::<*mut c_void>();
+        }
+    }
+}
+
+unsafe fn page_words_used(page: usize) -> usize {
+    // SAFETY: PAGE is a page index.
+    unsafe {
+        (page_table
+            .add(page * crate::offsets::SIZEOF_PAGE + crate::offsets::OFFSET_PAGE__WORDS_USED)
+            .cast::<u16>()
+            .read_unaligned()) as usize
+    }
+}
+
+unsafe fn page_bytes_used(page: usize) -> usize {
+    unsafe { page_words_used(page) << WORD_SHIFT }
+}
+
+
+unsafe fn page_starts_contiguous_block_p(page: usize) -> bool {
+    // SAFETY: PAGE is a page index.
+    unsafe {
+        page_table
+            .add(page * crate::offsets::SIZEOF_PAGE + crate::offsets::OFFSET_PAGE__SCAN_START_OFFSET_)
+            .cast::<u32>()
+            .read_unaligned()
+            == 0
+    }
+}
+
+unsafe fn page_ends_contiguous_block_p(page: usize) -> bool {
+    unsafe {
+        page_words_used(page) < GENCGC_PAGE_BYTES as usize / N_WORD_BYTES
+            || page_starts_contiguous_block_p(page + 1)
+    }
+}
+
+/// `hexdump_spaces`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hexdump_spaces(
+    state: *mut c_void,
+    reason: *const c_char,
+    pathname: *const c_char,
+) {
+    // SAFETY: PATHNAME is a valid C path.
+    unsafe {
+        let f = libc::fopen(pathname, c"w".as_ptr());
+        if f.is_null() {
+            lose(b"hexdump: cannot open output file\n");
+        }
+        libc::fprintf(f, c"Fixedobj space:\n".as_ptr());
+        crate::immobile_space::dump_immobile_fixedobjs(
+            crate::globals::FIXEDOBJ_SPACE_START as *mut Lispobj,
+            crate::globals::fixedobj_free_pointer,
+            f,
+        );
+        libc::fprintf(
+            f,
+            c"Text space (tlsf mem @ %p):\n".as_ptr(),
+            crate::globals::tlsf_mem_start,
+        );
+        crate::immobile_space::dump_immobile_text(
+            crate::globals::TEXT_SPACE_START as *mut Lispobj,
+            crate::globals::text_space_highwatermark,
+            f,
+        );
+
+        libc::fprintf(f, c"Dynamic space:\n".as_ptr());
+        let mut firstpage = 0usize;
+        while firstpage < next_free_page as usize {
+            let mut lastpage = firstpage;
+            while !page_ends_contiguous_block_p(lastpage) {
+                lastpage += 1;
+            }
+            if page_bytes_used(firstpage) == 0 {
+                firstpage = lastpage + 1;
+                continue;
+            }
+            let base = page_address(firstpage as c_int).cast::<Lispobj>();
+            let limit = page_address(lastpage as c_int)
+                .cast::<Lispobj>()
+                .add(page_words_used(lastpage));
+            let generation = *page_table
+                .add(firstpage * crate::offsets::SIZEOF_PAGE + crate::offsets::OFFSET_PAGE__GEN);
+            let ptype = *page_table
+                .add(firstpage * crate::offsets::SIZEOF_PAGE + crate::offsets::OFFSET_PAGE__TYPE);
+            libc::fprintf(
+                f,
+                c"range %d:%d (%p:%p) t%d g%d ".as_ptr(),
+                firstpage as c_int,
+                lastpage as c_int,
+                base,
+                limit,
+                ptype as c_int,
+                generation as c_int,
+            );
+            for p in firstpage..=lastpage {
+                let mut marks = [0 as c_char; 33];
+                libc::fputc(
+                    if p == firstpage { b'(' as c_int } else { b' ' as c_int },
+                    f,
+                );
+                page_card_mark_string(p, marks.as_mut_ptr());
+                libc::fprintf(f, c"%s".as_ptr(), marks.as_ptr());
+            }
+            libc::fprintf(f, c")\n".as_ptr());
+
+            let mut where_ = crate::support::next_object(base, 0, limit);
+            while !where_.is_null() {
+                let nwords = object_size(where_);
+                if widetag_of(where_.cast()) == FILLER_WIDETAG {
+                    let end = where_.add(*where_ >> 32);
+                    libc::fprintf(
+                        f,
+                        c" %06x: fill to %p\n".as_ptr(),
+                        (where_ as usize & 0xffffff) as c_int,
+                        end,
+                    );
+                } else if dump_completely_p(where_, state) {
+                    for i in 0..nwords {
+                        let mut word = *where_.add(i as usize);
+                        if i == 0 {
+                            libc::fprintf(
+                                f,
+                                c" %06x: ".as_ptr(),
+                                ((where_ as usize + i as usize * N_WORD_BYTES) & 0xffffff) as c_int,
+                            );
+                        } else {
+                            libc::fprintf(
+                                f,
+                                c"   %04x: ".as_ptr(),
+                                ((where_ as usize + i as usize * N_WORD_BYTES) & 0xffff) as c_int,
+                            );
+                        }
+                        if word == nil() {
+                            libc::fprintf(f, c"nil".as_ptr());
+                        } else {
+                            libc::fprintf(f, c"%lx".as_ptr(), word);
+                        }
+                        if i == 0 && header_widetag(word) == INSTANCE_WIDETAG {
+                            word >>= 32;
+                        }
+                        if is_lisp_pointer(word)
+                            && (find_page_index(word as *mut c_void) >= 0
+                                || immobile_space_p(word))
+                        {
+                            libc::fprintf(
+                                f,
+                                c" (g%d)".as_ptr(),
+                                gc_gen_of(word, 0xff) as c_int,
+                            );
+                        }
+                        libc::fprintf(f, c"\n".as_ptr());
+                    }
+                } else {
+                    let mut min_gen = 8;
+                    let mut prefix = b' ' as c_int;
+                    if widetag_of(where_.cast()) == crate::genesis::CODE_HEADER_WIDETAG
+                        && (*where_ & (0x40 << 24)) != 0
+                    {
+                        prefix = b'#' as c_int;
+                    } else if (*gc_card_mark.add(addr_to_card_index(where_ as usize)))
+                        != 0xff
+                    {
+                        prefix = b'|' as c_int;
+                    }
+                    libc::fprintf(
+                        f,
+                        c"%c%06x: %lx".as_ptr(),
+                        prefix,
+                        (where_ as usize & 0xffffff) as c_int,
+                        *where_,
+                    );
+                    let mut boxed_nwords = nwords;
+                    if widetag_of(where_.cast()) == crate::genesis::CODE_HEADER_WIDETAG {
+                        boxed_nwords =
+                            crate::support::code_header_words(where_.cast()) as isize;
+                    }
+                    for i in 0..boxed_nwords {
+                        let word = *where_.add(i as usize);
+                        let pointee_page = find_page_index(word as *mut c_void);
+                        if is_lisp_pointer(word) && pointee_page >= 0 {
+                            let pg = *page_table.add(
+                                pointee_page as usize * crate::offsets::SIZEOF_PAGE
+                                    + crate::offsets::OFFSET_PAGE__GEN,
+                            );
+                            if (pg as c_int) < min_gen {
+                                min_gen = pg as c_int;
+                            }
+                        }
+                    }
+                    if min_gen != 8 {
+                        libc::fprintf(f, c" (>g%d)\n".as_ptr(), min_gen);
+                    } else {
+                        libc::fprintf(f, c"\n".as_ptr());
+                    }
+                }
+                where_ = crate::support::next_object(where_, nwords as usize, limit);
+            }
+            libc::fprintf(f, c"--\n".as_ptr());
+            firstpage = lastpage + 1;
+        }
+        hexdump_control_stacks(
+            &reason as *const *const c_char as *mut c_void,
+            f,
+        );
+        libc::fclose(f);
+        libc::fprintf(
+            crate::os_common::sb_stderr(),
+            c"%s: wrote [%s]\n".as_ptr(),
+            reason,
+            pathname,
+        );
+    }
+}
+
+static mut HEXDUMP_COUNTER: c_int = 0;
+
+/// `hexdump_and_verify_heap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hexdump_and_verify_heap(
+    cur_thread_approx_stackptr: *mut Lispobj,
+    flags: c_int,
+) -> c_int {
+    // SAFETY: the heap is stopped for the caller's verification pass.
+    unsafe {
+        if crate::globals::hexdump_enabled != 0 {
+            HEXDUMP_COUNTER += 1;
+            let mut path = [0 as c_char; 100];
+            libc::snprintf(
+                path.as_mut_ptr(),
+                path.len(),
+                c"/var/tmp/heap-%d-%d.txt".as_ptr(),
+                libc::getpid(),
+                HEXDUMP_COUNTER,
+            );
+            let reason = if flags & (1 << 6) != 0 {
+                c"post-GC".as_ptr()
+            } else {
+                c"pre-GC".as_ptr()
+            };
+            hexdump_spaces(core::ptr::null_mut(), reason, path.as_ptr());
+        }
+        verify_heap(cur_thread_approx_stackptr, flags)
+    }
+}
+
+unsafe extern "C" {
+    fn verify_heap(cur_thread_approx_stackptr: *mut Lispobj, flags: c_int) -> c_int;
+    fn gc_gen_of(obj: Lispobj, defaultval: c_int) -> c_char;
+    static mut gc_card_mark: *mut u8;
+    static mut gc_card_table_mask: usize;
+    static mut page_table: *mut u8;
+}
+
+
+/// `thread_accrue_stw_time`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thread_accrue_stw_time(
+    opaque_thread: *mut c_void,
+    begin_real: *mut libc::timespec,
+    begin_cpu: *mut libc::timespec,
+) {
+    // SAFETY: OPAQUE_THREAD is a live struct thread; the instance is pinned
+    // while the world is stopped.
+    unsafe {
+        let th = opaque_thread as *mut u8;
+        let lisp_thread = *(th.add(crate::offsets::OFFSET_THREAD__LISP_THREAD))
+            .cast::<Lispobj>();
+        if lisp_thread == 0 {
+            return;
+        }
+        let ti = native_pointer(lisp_thread).cast::<u8>() as *mut u8;
+        let mut now: libc::timespec = core::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);
+        let elapsed = timespec_diff(begin_real, &now) as Lispobj;
+        let max = ti.add(crate::offsets::OFFSET_THREAD_INSTANCE__UW_MAX_STW_PAUSE).cast::<Lispobj>();
+        if elapsed > *max {
+            *max = elapsed;
+        }
+        *ti.add(crate::offsets::OFFSET_THREAD_INSTANCE__UW_SUM_STW_PAUSE)
+            .cast::<Lispobj>() += elapsed;
+        *ti.add(crate::offsets::OFFSET_THREAD_INSTANCE__UW_CT_STW_PAUSES)
+            .cast::<Lispobj>() += 1;
+        if !begin_cpu.is_null() {
+            libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now);
+            // A thread's CPU clock can appear to go backwards by a few
+            // microseconds across a stop; clamp rather than wrap the word.
+            let elapsed = timespec_diff(begin_cpu, &now).max(0);
+            *ti.add(crate::offsets::OFFSET_THREAD_INSTANCE__UW_GC_VIRTUAL_TIME)
+                .cast::<Lispobj>() += elapsed as Lispobj;
+        }
+    }
+}
+
+unsafe fn timespec_diff(begin: *const libc::timespec, end: *const libc::timespec) -> i64 {
+    unsafe { (end.read().tv_sec - begin.read().tv_sec) * 1_000_000_000 + (end.read().tv_nsec - begin.read().tv_nsec) }
+}
+
 /// `sized_widetag_p`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sized_widetag_p(widetag: u8) -> bool {
@@ -2442,8 +3080,6 @@ unsafe extern "C" {
     fn sb_gc_copy_object(object: Lispobj, nwords: usize, region: *mut c_void, page_type: c_int) -> Lispobj;
     fn sb_copy_potential_large_object(object: Lispobj, nwords: isize, region: *mut c_void, page_type: c_int) -> Lispobj;
     fn sb_copy_unboxed_object(object: Lispobj, nwords: isize) -> Lispobj;
-    fn sb_set_instance_layout(where_: *mut Lispobj, layout: Lispobj);
-    fn sb_code_text_size(code: *mut Lispobj) -> c_int;
     fn sb_gc_copy_object_resizing(
         object: Lispobj,
         nwords: isize,
@@ -2452,9 +3088,6 @@ unsafe extern "C" {
         old_nwords: c_int,
     ) -> Lispobj;
     fn sb_os_flush_icache(start: *mut c_void, len: usize);
-    fn sb_symbol_linkage_index(obj: Lispobj) -> c_int;
-    fn sb_fdefn_linkage_index(where_: *mut Lispobj) -> c_int;
-    fn sb_scav_linkage_cell(index: c_int);
     fn enliven_immobile_obj(ptr: *mut Lispobj, rescan: c_int);
     fn sb_gc_cons_alloc(nbytes: isize) -> *mut c_void;
     fn sb_current_thread() -> *mut c_void;

@@ -182,6 +182,13 @@ pub static mut weak_objects: core::mem::MaybeUninit<crate::hopscotch::HopscotchT
 #[unsafe(no_mangle)]
 pub static mut n_unboxed_instances: core::ffi::c_int = 0;
 
+#[unsafe(no_mangle)]
+pub static mut verify_gens: u8 = (crate::genesis::HIGHEST_NORMAL_GENERATION + 2) as u8;
+#[unsafe(no_mangle)]
+pub static mut pre_verify_gen_0: core::ffi::c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut hexdump_enabled: core::ffi::c_int = 0;
+
 #[cfg(test)]
 mod tests {
     use super::*;

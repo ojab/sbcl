@@ -1082,7 +1082,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     // The GC's own entry points, and the two symbols the monitor has to look
     // at to invoke them the way the debugger wants to.
-    fn verify_heap(to: *mut Lispobj, flags: c_int);
+    fn verify_heap(to: *mut Lispobj, flags: c_int) -> c_int;
     fn collect_garbage(last_gen: c_int);
 }
 
