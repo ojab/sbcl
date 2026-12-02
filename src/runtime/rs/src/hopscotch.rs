@@ -44,7 +44,7 @@ pub struct HopscotchTable {
     /// coalesce.c reads the key at an index it got from hopscotch_get.
     pub(crate) keys: *mut usize,    // uword_t*
     hops: *mut u32,      // unsigned*
-    values: *mut isize,  // sword_t*
+    pub(crate) values: *mut isize,  // sword_t*
     get_value: Option<unsafe extern "C" fn(*mut HopscotchTable, i32) -> isize>,
     hash: Option<unsafe extern "C" fn(usize) -> u32>,
     compare: Option<unsafe extern "C" fn(usize, usize) -> i32>,

@@ -1342,63 +1342,6 @@ static inline void add_kv_triggers(lispobj* pair, int weakness)
 
 /* Call 'predicate' on each triggering object, and if it returns 1, then call
  * 'mark' on each livened object, or use scav1() if 'mark' is null */
-bool test_weak_triggers(bool (*predicate)(lispobj), void (*mark)(lispobj))
-{
-    extern void gc_private_free(struct cons*);
-    int old_count = weak_objects.count;
-    int index;
-    lispobj trigger_obj;
-
-    if (!old_count) return 0;
-    if (debug_weak_ht)
-        printf("begin scan_weak_pairs: count=%d\n", old_count);
-
-    struct cons **values = (struct cons**)weak_objects.values;
-    if (!predicate)
-        predicate = pointer_survived_gc_yet;
-
-    for_each_hopscotch_key(index, trigger_obj, weak_objects) {
-        gc_assert(is_lisp_pointer(trigger_obj));
-        if (predicate(trigger_obj)) {
-            struct cons* chain;
-            if (debug_weak_ht) {
-                fprintf(stderr, "weak object %"OBJ_FMTX" livens", trigger_obj);
-                for ( chain = values[index] ; chain ; chain = (struct cons*)chain->cdr )
-                    fprintf(stderr, " *%"OBJ_FMTX"=%"OBJ_FMTX,
-                            chain->car, *(lispobj*)chain->car);
-                fputc('\n', stderr);
-            }
-            chain = values[index];
-            gc_assert(chain);
-            for ( ; chain ; chain = (struct cons*)chain->cdr ) {
-                lispobj *plivened_obj = (lispobj*)chain->car;
-                // Don't scavenge the cell in place! We lack the information
-                // required to set the rehash flag on address-sensitive keys.
-                lispobj livened_obj = *plivened_obj;
-                if (mark)
-                    mark(livened_obj);
-                else
-                    scav1(&livened_obj, livened_obj);
-            }
-            gc_private_free(values[index]);
-            hopscotch_delete(&weak_objects, trigger_obj);
-            if (!weak_objects.count) {
-                hopscotch_reset(&weak_objects);
-                if (debug_weak_ht)
-                    fprintf(stderr, "no more weak pairs\n");
-                return 1;
-            }
-            gc_assert(weak_objects.count > 0);
-        } else {
-            if (debug_weak_ht)
-                fprintf(stderr, "weak object %"OBJ_FMTX" still dead\n", trigger_obj);
-        }
-    }
-    if (debug_weak_ht)
-        printf("end scan_weak_pairs: count=%d\n", weak_objects.count);
-    return weak_objects.count != old_count;
-}
-
 int finalizer_thread_runflag = 1;
 #ifdef LISP_FEATURE_SB_THREAD
 
@@ -1554,41 +1497,6 @@ static void scan_nonweak_kv_vector(struct vector *kv_vector, void (*scav_entry)(
         gc_assert(2 * vector_len(VECTOR(kv_supplement)) + 1 == kv_length);
     }
     SCAV_ENTRIES(1, );
-}
-
-bool scan_weak_hashtable(struct hash_table *hash_table,
-                            int (*predicate)(lispobj,lispobj),
-                            void (*scav_entry)(lispobj*))
-{
-    lispobj *data = get_array_data(hash_table->pairs, SIMPLE_VECTOR_WIDETAG);
-    if (data == NULL)
-        lose("invalid kv_vector %"OBJ_FMTX, hash_table->pairs);
-    sword_t kv_length = vector_len(VECTOR(hash_table->pairs));
-
-    uint32_t *hashvals = 0;
-    if (hash_table->hash_vector != NIL) {
-        hashvals = get_array_data(hash_table->hash_vector,
-                                     SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG);
-        gc_assert(vector_len(VECTOR(hash_table->hash_vector)) ==
-                  vector_len(VECTOR(hash_table->next_vector)));
-    }
-
-     /* next_vector and hash_vector have a 1:1 size relation.
-      * kv_vector is twice that plus the supplemental cell.
-      * The index vector length is arbitrary - it can be smaller or larger
-      * than the maximum number of table entries. */
-    gc_assert(2 * vector_len(VECTOR(hash_table->next_vector)) + 1 == kv_length);
-
-    int weakness = hashtable_weakness(hash_table);
-    bool eql_hashing = hashtable_kind(hash_table) == HASHTABLE_KIND_EQL;
-    /* Work through the KV vector. */
-    SCAV_ENTRIES(predicate(key, value), add_kv_triggers(&data[2*i], weakness));
-    if (!any_deferred && debug_weak_ht)
-        fprintf(stderr,
-                "will skip rescan of weak ht: %d/%d items\n",
-                (int)KV_PAIRS_HIGH_WATER_MARK(data), (int)(kv_length/2));
-
-    return any_deferred;
 }
 
 sword_t
