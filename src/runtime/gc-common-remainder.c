@@ -98,11 +98,36 @@ sword_t sb_scav_ptr(unsigned index, lispobj *where, lispobj object)
     return scav_ptr[index](where, object);
 }
 void scav1(lispobj*, lispobj);
+static inline void check_shadow_bits(__attribute__((unused)) lispobj* v) {}
 sword_t sb_scavtab_call(unsigned widetag, lispobj *where, lispobj object)
 {
     return scavtab[widetag](where, object);
 }
 sword_t scav_list_pointer(lispobj *where, lispobj object);
+
+/* Rust versions of the fixed-size object families. */
+sword_t scav_boxed(lispobj*, lispobj); sword_t size_boxed(lispobj*);
+sword_t scav_short_boxed(lispobj*, lispobj); sword_t size_short_boxed(lispobj*);
+lispobj trans_boxed(lispobj);
+sword_t scav_lose(lispobj*, lispobj);
+sword_t scav_filler(lispobj*, lispobj); sword_t size_filler(lispobj*);
+sword_t scav_immediate(lispobj*, lispobj);
+sword_t scav_array(lispobj*, lispobj); lispobj trans_array(lispobj); sword_t size_array(lispobj*);
+sword_t scav_bignum(lispobj*, lispobj); lispobj trans_bignum(lispobj); sword_t size_bignum(lispobj*);
+sword_t scav_unboxed(lispobj*, lispobj); lispobj trans_unboxed(lispobj); sword_t size_unboxed(lispobj*);
+lispobj trans_ratio_or_complex(lispobj);
+lispobj trans_vector_t(lispobj); sword_t size_vector_t(lispobj*);
+sword_t scav_vector_nil(lispobj*, lispobj); lispobj trans_vector_nil(lispobj); sword_t size_vector_nil(lispobj*);
+sword_t scav_vector_bit(lispobj*, lispobj); lispobj trans_vector_bit(lispobj); sword_t size_vector_bit(lispobj*);
+sword_t scav_base_string(lispobj*, lispobj); lispobj trans_base_string(lispobj); sword_t size_base_string(lispobj*);
+sword_t scav_vector_unsigned_byte_2(lispobj*, lispobj); lispobj trans_vector_unsigned_byte_2(lispobj); sword_t size_vector_unsigned_byte_2(lispobj*);
+sword_t scav_vector_unsigned_byte_4(lispobj*, lispobj); lispobj trans_vector_unsigned_byte_4(lispobj); sword_t size_vector_unsigned_byte_4(lispobj*);
+sword_t scav_vector_unsigned_byte_8(lispobj*, lispobj); lispobj trans_vector_unsigned_byte_8(lispobj); sword_t size_vector_unsigned_byte_8(lispobj*);
+sword_t scav_vector_unsigned_byte_16(lispobj*, lispobj); lispobj trans_vector_unsigned_byte_16(lispobj); sword_t size_vector_unsigned_byte_16(lispobj*);
+sword_t scav_vector_unsigned_byte_32(lispobj*, lispobj); lispobj trans_vector_unsigned_byte_32(lispobj); sword_t size_vector_unsigned_byte_32(lispobj*);
+sword_t scav_vector_unsigned_byte_64(lispobj*, lispobj); lispobj trans_vector_unsigned_byte_64(lispobj); sword_t size_vector_unsigned_byte_64(lispobj*);
+sword_t scav_vector_unsigned_byte_128(lispobj*, lispobj); lispobj trans_vector_unsigned_byte_128(lispobj); sword_t size_vector_unsigned_byte_128(lispobj*);
+sword_t scav_weakptr(lispobj*, lispobj); lispobj trans_weakptr(lispobj); sword_t size_weakptr(lispobj*);
 
 /* Fixup the pointer in 'object' which is stored at *addr.
  * That is, rewrite *addr if (and only if) 'object' got moved.
@@ -117,29 +142,6 @@ sword_t scav_list_pointer(lispobj *where, lispobj object);
  *   contains FORWARDING_HEADER, so this function won't get called.
  */
 //// General boxed object scav/trans/size functions
-
-#define DEF_SCAV_BOXED(suffix, sizer) \
-  static sword_t __attribute__((unused)) \
-  scav_##suffix(lispobj *where, lispobj header) { \
-      return 1 + scavenge(where+1, sizer(header)); \
-  } \
-  static sword_t size_##suffix(lispobj *where) { return 1 + sizer(*where); }
-
-DEF_SCAV_BOXED(boxed, BOXED_NWORDS)
-DEF_SCAV_BOXED(short_boxed, SHORT_BOXED_NWORDS)
-
-static lispobj trans_boxed(lispobj object) {
-    return gc_copy_object(object, 1 + BOXED_NWORDS(*native_pointer(object)),
-                          boxed_region, PAGE_TYPE_BOXED);
-}
-
-static sword_t scav_lose(lispobj *where, lispobj object)
-{
-    lose("no scavenge function for object %p (widetag %#x)",
-         (void*)object, widetag_of(where));
-
-    return 0; /* bogus return value to satisfy static type checking */
-}
 
 FILE *gc_activitylog_file;
 FILE *gc_activitylog()
@@ -494,40 +496,6 @@ scav_other_pointer(lispobj *where, lispobj object)
  * immediate, boxed, and unboxed objects
  */
 
-static sword_t size_filler(lispobj *where) {  return filler_total_nwords(*where); }
-static sword_t scav_filler(__attribute__((unused)) lispobj *where, lispobj object) {
-    return filler_total_nwords(object);
-}
-
- /* The immediate object scavenger basically wants to be "scav_cons",
-  * and so returns 2. To see why it's right, observe that scavenge() will
-  * not invoke a scavtab entry on any object except for one satisfying
-  * is_lisp_pointer(). So if a scavtab[] function got here,
-  * then it must be via heap_scavenge(). But heap_scavenge() should only
-  * dispatch via scavtab[] if it thought it saw an object header.
-  * So why do we act like it saw a cons? Because conses can contain an
-  * immediate object that satisfies both other_immediate_lowtag_p()
-  * and is_lisp_immediate(), namely, the objects specifically mentioned at
-  * is_cons_half(). So heap_scavenge() is nearly testing is_cons_half()
-  * but even more efficiently, by ignoring the unusual immediate widetags
-  * until we get to scav_immediate.
-  *
-  * And just to hammer the point home: we won't blow past the end of a specific
-  * range of words when scavenging a binding or control stack or anything else,
-  * because scavenge() skips immediate objects all by itself,
-  * or rather it skips anything not satisfying is_lisp_pointer().
-  *
-  * As to the unbound marker, see rev. 09c78105eabc6bf2b339f421d4ed1df4678003db
-  * which says that we might see it in conses for reasons somewhat unknown.
-  */
-static sword_t
-scav_immediate(lispobj *where, lispobj object)
-{
-    object = *++where;
-    if (is_lisp_pointer(object)) scav1(where, object);
-    return 2;
-}
-
 #ifdef LISP_FEATURE_PPC64
 /* Dead conses are clobbered to contain all 1s. The first word of such a cons
  * does NOT look like a valid cons half due to unusual lowtag arrangement */
@@ -618,30 +586,6 @@ static lispobj trans_symbol(lispobj object) {
 static sword_t size_symbol(lispobj __attribute__((unused)) *where) {
     return ALIGN_UP(SYMBOL_SIZE,2);
 }
-
-static inline int array_header_nwords(lispobj header) {
-    unsigned char rank = (header >> ARRAY_RANK_POSITION);
-    ++rank; // wraparound from 255 to 0
-    int nwords = sizeof (struct array)/N_WORD_BYTES + (rank-1);
-    return ALIGN_UP(nwords, 2);
-}
-static sword_t scav_array(lispobj *where, lispobj header) {
-    struct array* a = (void*)where;
-    scav1(&a->data, a->data);
-    // displaced_p sounds like it would be T or NIL, but it is overloaded
-    // to hold information for situations where array A is displaced to an
-    // expressly adjustable array B which gets adjusted to become too small
-    // to contain all the elements of A.
-    scav1(&a->displaced_p, a->displaced_p);
-    scav1(&a->displaced_from, a->displaced_from);
-    return array_header_nwords(header);
-}
-static lispobj trans_array(lispobj object) {
-    // VECTOR is a lie but I'm using it only to subtract the lowtag
-    return gc_copy_object(object, array_header_nwords(VECTOR(object)->header),
-                          boxed_region, PAGE_TYPE_BOXED);
-}
-static sword_t size_array(lispobj *where) { return array_header_nwords(*where); }
 
 static sword_t
 scav_instance(lispobj *where, lispobj header)
@@ -744,38 +688,6 @@ scav_funinstance(lispobj *where, lispobj header)
     return 1 + (nslots | 1);
 }
 
-/* If assertions are enabled, the number of words taken up is double
- * what it would ordinarily be, which is a gross overstatement of the
- * the number of words actually needed for sanity-check bits,
- * i.e. ALIGN_UP(CEILING(nwords,N_WORD_BITS),2)
- * but the allocator is simplified by just doubling the space,
- * and it doesn't matter because this is only for testing */
-static inline size_t bignum_nwords(lispobj header) {
-#ifdef LISP_FEATURE_BIGNUM_ASSERTIONS
-    // FIXME: how did I arrive at this constant? (being less than the other by some bits)
-    int ndigits = ((unsigned int)header >> 8) & 0x7fffff;
-    return 2 * ndigits + 2;
-#else
-    // NOTE: a better name for this constant would be BIGNUM_LENGTH_MASK,
-    // because hypothetically we could want a max length of #x7FFFC
-    // which would have a mask of #x7FFFF to not lose the low bits.
-    size_t ndigits = (header >> N_WIDETAG_BITS) & MAXIMUM_BIGNUM_LENGTH;
-    return 1 + (ndigits | 1); // round-to-odd + account for the header
-#endif
-}
-static inline sword_t size_bignum(lispobj *where) {
-    return bignum_nwords(*where);
-}
-static sword_t scav_bignum(lispobj __attribute__((unused)) *where, lispobj header) {
-    return bignum_nwords(header);
-}
-static lispobj trans_bignum(lispobj object)
-{
-    gc_dcheck(lowtag_of(object) == OTHER_POINTER_LOWTAG);
-    return copy_potential_large_object(object, bignum_nwords(*native_pointer(object)),
-                                      unboxed_region, PAGE_TYPE_UNBOXED);
-}
-
 // Return the lisp object that fdefn jumps to.
 lispobj decode_fdefn_rawfun(struct fdefn* fdefn) {
 #ifdef LISP_FEATURE_LINKAGE_SPACE
@@ -814,207 +726,6 @@ static lispobj trans_fdefn(lispobj object) {
 }
 static sword_t size_fdefn(lispobj __attribute__((unused)) *where) {
     return FDEFN_SIZE;
-}
-
-/* Unboxed objects other than vector and bignum all have a payload length expressible
- * in 1 byte. They use the scav/trans/size functions below */
-static inline sword_t size_unboxed(lispobj *where) {
-    unsigned char byte =
-#ifdef LISP_FEATURE_BIG_ENDIAN
-      (*where >> 8) & 0xFF;
-#else
-      1[(unsigned char*)where];
-#endif
-    return ALIGN_UP((byte + 1), 2);
-}
-static sword_t
-scav_unboxed(lispobj __attribute__((unused)) *where, lispobj object)
-{
-    sword_t length = (HeaderValue(object) & 0xFF) + 1;
-    return ALIGN_UP(length, 2);
-}
-
-static lispobj
-trans_unboxed(lispobj object)
-{
-    gc_dcheck(lowtag_of(object) == OTHER_POINTER_LOWTAG);
-    return copy_unboxed_object(object, size_unboxed(native_pointer(object)));
-}
-
-static lispobj
-trans_ratio_or_complex(lispobj object)
-{
-    gc_dcheck(lowtag_of(object) == OTHER_POINTER_LOWTAG);
-    lispobj* x = native_pointer(object);
-    lispobj a = x[1];
-    lispobj b = x[2];
-
-    /* A zero ratio or complex means it was just allocated by fixed-alloc and
-       a bignum can still be written there. Not a problem with a conservative GC
-       since it will be pinned down. */
-    if (fixnump(a) && fixnump(b)
-#ifndef LISP_FEATURE_C_STACK_IS_CONTROL_STACK
-        && a && b
-#endif
-        )
- {
-      return copy_unboxed_object(object, 4);
-    }
-    return gc_copy_object(object, 4, boxed_region, PAGE_TYPE_BOXED);
-}
-
-/* vector-like objects */
-static lispobj
-trans_vector_t(lispobj object)
-{
-    gc_dcheck(lowtag_of(object) == OTHER_POINTER_LOWTAG);
-
-    struct vector*v = VECTOR(object);
-    sword_t length = vector_len(v);
-    unsigned int mask = (VECTOR_ALLOC_MIXED_REGION_BIT
-                         | (flag_VectorWeak << ARRAY_FLAGS_POSITION));
-    void* region = boxed_region;
-    int page_type = PAGE_TYPE_BOXED;
-    if (!length)
-        page_type = PAGE_TYPE_UNBOXED, region = unboxed_region;
-    else if (v->header & mask)
-        page_type = PAGE_TYPE_SMALL_MIXED, region = small_mixed_region;
-    return copy_potential_large_object(object, ALIGN_UP(length + 2, 2), region, page_type);
-}
-
-static sword_t
-size_vector_t(lispobj *where)
-{
-    sword_t length = vector_len(((struct vector*)where));
-    return ALIGN_UP(length + 2, 2);
-}
-
-static inline uword_t NWORDS(uword_t x, uword_t n_bits)
-{
-    /* A good compiler should be able to constant-fold this whole thing,
-       even with the conditional. */
-    if(n_bits <= N_WORD_BITS) {
-        uword_t elements_per_word = N_WORD_BITS/n_bits;
-
-        return ALIGN_UP(x, elements_per_word)/elements_per_word;
-    }
-    else {
-        /* FIXME: should have some sort of assertion that N_WORD_BITS
-           evenly divides n_bits */
-        return x * (n_bits/N_WORD_BITS);
-    }
-}
-
-#ifdef LISP_FEATURE_UBSAN
-// If specialized vectors point to a vector of bits in their first
-// word after the header, they can't be relocated to unboxed pages.
-#define SPECIALIZED_VECTOR_ARGS small_mixed_region, PAGE_TYPE_SMALL_MIXED
-#else
-#define SPECIALIZED_VECTOR_ARGS unboxed_region, PAGE_TYPE_UNBOXED
-#endif
-
-static inline void check_shadow_bits(__attribute((unused)) lispobj* v) {
-#ifdef LISP_FEATURE_UBSAN
-    if (is_lisp_pointer(v[1])) {
-        scavenge(v + 1, 1); // shadow bits
-        if (vector_len((struct vector*)native_pointer(v[1])) < vector_len((struct vector*)v))
-          lose("messed up shadow bits for %p\n", v);
-    } else if (v[1]) {
-        char *origin_pc = (char*)(v[1]>>4);
-        lispobj* code = component_ptr_from_pc(origin_pc);
-        if (code) scavenge((lispobj*)&code, 1);
-        /* else if (widetag_of(v)==SIMPLE_VECTOR_WIDETAG)
-           lose("can't find code containing %p (vector=%p)", origin_pc, v); */
-    }
-#endif
-}
-
-#define DEF_SPECIALIZED_VECTOR(name, nwords) \
-  static sword_t __attribute__((unused)) scav_##name(\
-      lispobj *where, lispobj __attribute__((unused)) header) { \
-    check_shadow_bits(where); \
-    sword_t length = vector_len(((struct vector*)where)); \
-    return ALIGN_UP(nwords + 2, 2); \
-  } \
-  static lispobj __attribute__((unused)) trans_##name(lispobj object) { \
-    gc_dcheck(lowtag_of(object) == OTHER_POINTER_LOWTAG); \
-    sword_t length = vector_len(VECTOR(object)); \
-    return copy_potential_large_object(object, ALIGN_UP(nwords + 2, 2), \
-                             SPECIALIZED_VECTOR_ARGS); \
-  } \
-  static sword_t __attribute__((unused)) size_##name(lispobj *where) { \
-    sword_t length = vector_len(((struct vector*)where)); \
-    return ALIGN_UP(nwords + 2, 2); \
-  }
-
-DEF_SPECIALIZED_VECTOR(vector_nil, 0*length)
-DEF_SPECIALIZED_VECTOR(vector_bit, NWORDS(length,1))
-/* NOTE: base strings contain one more element of data (a terminating '\0'
- * to help interface with C functions) than indicated by the length slot.
- * UCS4 strings do not get a terminator element */
-DEF_SPECIALIZED_VECTOR(base_string, NWORDS((length+1), 8))
-#define DEF_SCAV_TRANS_SIZE_UB(nbits) \
-  DEF_SPECIALIZED_VECTOR(vector_unsigned_byte_##nbits, NWORDS(length, nbits))
-DEF_SCAV_TRANS_SIZE_UB(2)
-DEF_SCAV_TRANS_SIZE_UB(4)
-DEF_SCAV_TRANS_SIZE_UB(8)
-DEF_SCAV_TRANS_SIZE_UB(16)
-DEF_SCAV_TRANS_SIZE_UB(32)
-DEF_SCAV_TRANS_SIZE_UB(64)
-DEF_SCAV_TRANS_SIZE_UB(128)
-
-/* Weak-pointer has two variants. If the header data indicate 0 payload words,
- * then it's a vector of lispobj with a widetag outside the the range of vector widetags.
- * Otherwise, it contains exactly 1 referent.
- * We might also wish to support a third variant which would implement an ephemeron
- * (https://en.wikipedia.org/wiki/Ephemeron)
- * that otherwise can only be simulated very inefficiently in SBCL as a weak hash-table
- * containing a single key */
-static sword_t scav_weakptr(lispobj *where, lispobj __attribute__((unused)) object)
-{
-    if (weakptr_vectorp((struct weak_pointer*)where)) {
-        add_to_weak_vector_list(where, *where); // treat it like weak simple-vector
-        return size_vector_t(where);
-    }
-    struct weak_pointer * wp = (struct weak_pointer*)where;
-    /* If wp->next is non-NULL then it's already in the weak pointer chain.
-     * If it is, then even if wp->value is now known to be live,
-     * we can't fix (or don't need to fix) the slot, because removing
-     * from a singly-linked-list is an O(n) operation */
-    if (!in_weak_pointer_list(wp)) {
-        lispobj pointee = wp->value;
-        // A broken weak-pointer's value slot has unbound-marker
-        // which does not satisfy is_lisp_pointer().
-        int breakable = is_lisp_pointer(pointee) && (from_space_p(pointee)
-#ifdef LISP_FEATURE_IMMOBILE_SPACE
-         || (immobile_space_p(pointee) &&
-             immobile_obj_gen_bits(base_pointer(pointee)) == from_space)
-#endif
-            );
-        if (breakable) { // Pointee could potentially be garbage.
-            // But it might already have been deemed live and forwarded.
-            if (forwarding_pointer_p(native_pointer(pointee)))
-                wp->value = forwarding_pointer_value(native_pointer(pointee));
-            else
-                add_to_weak_pointer_chain(wp);
-        }
-    }
-    return ALIGN_UP(WEAK_POINTER_SIZE, 2);
-}
-static lispobj trans_weakptr(lispobj object) {
-    lispobj* where = (lispobj*)(object - OTHER_POINTER_LOWTAG);
-    if (weakptr_vectorp((struct weak_pointer*)where)) // See trans_vector_t
-        return copy_potential_large_object(object,
-                                           size_vector_t(where),
-                                           small_mixed_region, PAGE_TYPE_SMALL_MIXED);
-    else
-        return gc_copy_object(object,
-                              ALIGN_UP(WEAK_POINTER_SIZE, 2),
-                              small_mixed_region, PAGE_TYPE_SMALL_MIXED);
-}
-static sword_t size_weakptr(lispobj *where) {
-    return weakptr_vectorp((struct weak_pointer*)where) ? size_vector_t(where)
-      : ALIGN_UP(WEAK_POINTER_SIZE, 2);
 }
 
 /* Hash tables */

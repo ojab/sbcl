@@ -310,6 +310,10 @@ fn main() {
         "ALIEN_LINKAGE_TABLE_ENTRY_SIZE",
         "HAVE_GC_STW_SIGNAL",
         "DSD_RAW_TYPE_MASK",
+        "WEAK_POINTER_SIZE",
+        "VECTOR_ALLOC_MIXED_REGION_BIT",
+        "ARRAY_RANK_POSITION",
+        "MAXIMUM_BIGNUM_LENGTH",
     ] {
         let val = find_define(&text, name)
             .unwrap_or_else(|| panic!("{} not found in {}", name, HEADER));

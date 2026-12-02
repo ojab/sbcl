@@ -78,6 +78,19 @@ void *sb_gc_cons_alloc(sword_t nbytes)
 {
     return gc_general_alloc(cons_region, nbytes, PAGE_TYPE_CONS);
 }
+void *sb_alloc_region(int index) { return &gc_alloc_region[index]; }
+lispobj sb_gc_copy_object(lispobj object, size_t nwords, void *region, int page_type)
+{
+    return gc_copy_object(object, nwords, region, page_type);
+}
+lispobj sb_copy_potential_large_object(lispobj object, sword_t nwords, void *region, int page_type)
+{
+    return copy_potential_large_object(object, nwords, region, page_type);
+}
+lispobj sb_copy_unboxed_object(lispobj object, sword_t nwords)
+{
+    return copy_unboxed_object(object, nwords);
+}
 void sb_notice_pointer_store(void *base, void *slot)
 {
     notice_pointer_store(base, slot);

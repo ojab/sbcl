@@ -26,8 +26,10 @@ use crate::offsets::{
     OFFSET_HASH_TABLE__PAIRS, OFFSET_HASH_TABLE__SMASHED_CELLS,
     OFFSET_HASH_TABLE__UW_FLAGS, OFFSET_THREAD__FFCALL_ACTIVE_P,
     OFFSET_THREAD__LISP_THREAD, OFFSET_THREAD_INSTANCE__UW_PRIMITIVE_THREAD,
+    N_WORD_BITS, OFFSET_ARRAY__DATA, OFFSET_ARRAY__DISPLACED_FROM, OFFSET_ARRAY__DISPLACED_P,
     OFFSET_GENERATION__BYTES_ALLOCATED, NUM_GENERATIONS,
-    PAGE_TYPE_BOXED, PAGE_TYPE_MASK, POST_GC_FNAME_INDEX, SIZEOF_GENERATION,
+    PAGE_TYPE_BOXED, PAGE_TYPE_MASK, PAGE_TYPE_SMALL_MIXED, PAGE_TYPE_UNBOXED,
+    POST_GC_FNAME_INDEX, SIZEOF_ARRAY, SIZEOF_GENERATION,
     HOPSCOTCH_HASH_FUN_DEFAULT, OFFSET_THREAD_INSTANCE___NAME,
     OTHER_IMMEDIATE_0_LOWTAG, SIZEOF_BINDING,
     RUN_GC_HOOKS_VALUE_OFFSET, SUB_GC_FNAME_INDEX, TLS_ALLOW_WITH_INTERRUPTS,
@@ -39,9 +41,11 @@ use crate::offsets::{
     WEAK_VECTOR_VISITED_BIT,
 };
 use crate::genesis::{
-    FILLER_WIDETAG, GENCGC_PAGE_BYTES, INSTANCE_POINTER_LOWTAG, LIST_POINTER_LOWTAG,
-    LOWTAG_MASK, N_FIXNUM_TAG_BITS, N_LOWTAG_BITS, OTHER_POINTER_LOWTAG,
-    PSEUDO_STATIC_GENERATION,
+    ARRAY_FLAGS_POSITION, ARRAY_RANK_POSITION, FILLER_WIDETAG, GENCGC_PAGE_BYTES, INSTANCE_POINTER_LOWTAG,
+    LIST_POINTER_LOWTAG, LOWTAG_MASK, MAXIMUM_BIGNUM_LENGTH, N_FIXNUM_TAG_BITS,
+    N_LOWTAG_BITS, N_WIDETAG_BITS, OTHER_POINTER_LOWTAG, PSEUDO_STATIC_GENERATION,
+    SHORT_HEADER_MAX_WORDS, VECTOR_ALLOC_MIXED_REGION_BIT, WEAK_POINTER_SIZE,
+    flag_VectorWeak,
     SIMPLE_ARRAY_UNSIGNED_BYTE_32_WIDETAG, SIMPLE_BASE_STRING_WIDETAG,
     SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, UNBOUND_MARKER_WIDETAG,
     WEAK_POINTER_WIDETAG, WIDETAG_MASK,
@@ -1141,6 +1145,375 @@ pub unsafe extern "C" fn descriptors_scavenge(
     }
 }
 
+
+fn vector_length(where_: *mut Lispobj) -> usize {
+    // SAFETY: WHERE is a vector header.
+    unsafe { (*(where_.add(1)) as isize >> 1) as usize }
+}
+
+fn align_up(value: usize, alignment: usize) -> usize {
+    (value + alignment - 1) & !(alignment - 1)
+}
+
+fn boxed_nwords(header: Lispobj) -> usize {
+    ((header >> N_WIDETAG_BITS) & 0x7f_ffff) | 1
+}
+
+fn short_boxed_nwords(header: Lispobj) -> usize {
+    ((header >> N_WIDETAG_BITS) & SHORT_HEADER_MAX_WORDS as Lispobj) | 1
+}
+
+fn array_header_nwords(header: Lispobj) -> usize {
+    let rank = ((header >> ARRAY_RANK_POSITION) as u8).wrapping_add(1);
+    align_up(SIZEOF_ARRAY / N_WORD_BYTES + rank as usize - 1, 2)
+}
+
+fn bignum_nwords(header: Lispobj) -> usize {
+    let ndigits = (header >> N_WIDETAG_BITS) & MAXIMUM_BIGNUM_LENGTH as Lispobj;
+    1 + (ndigits | 1)
+}
+
+
+fn unboxed_nwords(header: Lispobj) -> usize {
+    align_up(((header >> N_WIDETAG_BITS) & 0xff) + 1, 2)
+}
+
+unsafe fn alloc_region(index: c_int) -> *mut c_void {
+    // SAFETY: the runtime's static region array is initialized.
+    unsafe { sb_alloc_region(index) }
+}
+
+unsafe fn copy_boxed(object: Lispobj, nwords: usize) -> Lispobj {
+    // SAFETY: standard collector transport.
+    unsafe { sb_gc_copy_object(object, nwords, alloc_region(4), PAGE_TYPE_BOXED as c_int) }
+}
+
+unsafe fn copy_small_mixed(object: Lispobj, nwords: usize) -> Lispobj {
+    // SAFETY: standard collector transport.
+    unsafe {
+        sb_gc_copy_object(
+            object,
+            nwords,
+            alloc_region(1),
+            PAGE_TYPE_SMALL_MIXED as c_int,
+        )
+    }
+}
+
+unsafe fn copy_unboxed(object: Lispobj, nwords: usize) -> Lispobj {
+    // SAFETY: standard collector transport.
+    unsafe { sb_copy_unboxed_object(object, nwords as isize) }
+}
+
+unsafe fn copy_large_or_unboxed(object: Lispobj, nwords: usize, region: c_int, page_type: usize) -> Lispobj {
+    // SAFETY: standard collector transport.
+    unsafe {
+        sb_copy_potential_large_object(
+            object,
+            nwords as isize,
+            alloc_region(region),
+            page_type as c_int,
+        )
+    }
+}
+
+/// `scav_boxed` / `size_boxed`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_boxed(where_: *mut Lispobj, header: Lispobj) -> isize {
+    // SAFETY: WHERE is a boxed object.
+    unsafe { 1 + scavenge(where_.add(1), boxed_nwords(header) as isize) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_boxed(where_: *mut Lispobj) -> isize {
+    // SAFETY: WHERE is a boxed object header.
+    unsafe { 1 + boxed_nwords(*where_) as isize }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_short_boxed(where_: *mut Lispobj, header: Lispobj) -> isize {
+    // SAFETY: WHERE is a short boxed object.
+    unsafe { 1 + scavenge(where_.add(1), short_boxed_nwords(header) as isize) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_short_boxed(where_: *mut Lispobj) -> isize {
+    // SAFETY: WHERE is a short boxed object header.
+    unsafe { 1 + short_boxed_nwords(*where_) as isize }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_boxed(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded boxed object.
+    unsafe {
+        copy_boxed(
+            object,
+            1 + boxed_nwords(*(native_pointer(object) as *const Lispobj)),
+        )
+    }
+}
+
+/// `scav_lose`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_lose(_where: *mut Lispobj, _object: Lispobj) -> isize {
+    lose(b"no scavenge function for object\0")
+}
+
+/// `scav_filler` / `size_filler`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_filler(_where: *mut Lispobj, object: Lispobj) -> isize {
+    if N_WORD_BYTES == 8 {
+        (object >> 32) as isize
+    } else {
+        (object >> N_WIDETAG_BITS) as isize
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_filler(where_: *mut Lispobj) -> isize {
+    // SAFETY: WHERE is a filler header.
+    unsafe {
+        if N_WORD_BYTES == 8 {
+            (*where_ >> 32) as isize
+        } else {
+            (*where_ >> N_WIDETAG_BITS) as isize
+        }
+    }
+}
+
+/// `scav_immediate`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_immediate(where_: *mut Lispobj, _object: Lispobj) -> isize {
+    // SAFETY: WHERE is a pair of words.
+    unsafe {
+        let object = *where_.add(1);
+        if is_lisp_pointer(object) {
+            scav1(where_.add(1), object);
+        }
+        2
+    }
+}
+
+/// Array header scav/trans/size.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_array(where_: *mut Lispobj, header: Lispobj) -> isize {
+    // SAFETY: WHERE is an array header.
+    unsafe {
+        let data = where_.add(OFFSET_ARRAY__DATA / N_WORD_BYTES);
+        scav1(data, *data);
+        let displaced_p = where_.add(OFFSET_ARRAY__DISPLACED_P / N_WORD_BYTES);
+        scav1(displaced_p, *displaced_p);
+        let displaced_from = where_.add(OFFSET_ARRAY__DISPLACED_FROM / N_WORD_BYTES);
+        scav1(displaced_from, *displaced_from);
+        array_header_nwords(header) as isize
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_array(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded array header.
+    unsafe {
+        let header = *(native_pointer(object) as *const Lispobj);
+        copy_boxed(object, array_header_nwords(header))
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_array(where_: *mut Lispobj) -> isize {
+    // SAFETY: WHERE is an array header.
+    unsafe { array_header_nwords(*where_) as isize }
+}
+
+/// Bignum scav/trans/size.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_bignum(_where: *mut Lispobj, header: Lispobj) -> isize {
+    bignum_nwords(header) as isize
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_bignum(where_: *mut Lispobj) -> isize {
+    // SAFETY: WHERE is a bignum header.
+    unsafe { bignum_nwords(*where_) as isize }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_bignum(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded bignum.
+    unsafe {
+        let nwords = bignum_nwords(*(native_pointer(object) as *const Lispobj));
+        copy_large_or_unboxed(object, nwords, 2, PAGE_TYPE_UNBOXED)
+    }
+}
+
+/// Unboxed scav/trans/size.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_unboxed(_where: *mut Lispobj, object: Lispobj) -> isize {
+    unboxed_nwords(object) as isize
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_unboxed(where_: *mut Lispobj) -> isize {
+    // SAFETY: WHERE is an unboxed object header.
+    unsafe { unboxed_nwords(*where_) as isize }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_unboxed(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded unboxed object.
+    unsafe {
+        let nwords = unboxed_nwords(*(native_pointer(object) as *const Lispobj));
+        copy_unboxed(object, nwords)
+    }
+}
+
+/// `trans_ratio_or_complex`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_ratio_or_complex(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded ratio or complex.
+    unsafe {
+        let x = native_pointer(object) as *const Lispobj;
+        let a = *x.add(1);
+        let b = *x.add(2);
+        if fixnump(a) && fixnump(b) {
+            copy_unboxed(object, 4)
+        } else {
+            copy_boxed(object, 4)
+        }
+    }
+}
+
+/// Vector scav/trans/size.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_vector_t(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded vector.
+    unsafe {
+        let where_ = native_pointer(object) as *mut Lispobj;
+        let length = vector_length(where_);
+        let mask = VECTOR_ALLOC_MIXED_REGION_BIT as Lispobj
+            | ((flag_VectorWeak as Lispobj) << ARRAY_FLAGS_POSITION);
+        let (region, page_type): (c_int, usize) = if length == 0 {
+            (2, PAGE_TYPE_UNBOXED)
+        } else if *where_ & mask != 0 {
+            (1, PAGE_TYPE_SMALL_MIXED)
+        } else {
+            (4, PAGE_TYPE_BOXED)
+        };
+        copy_large_or_unboxed(object, align_up(length + 2, 2), region, page_type)
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_vector_t(where_: *mut Lispobj) -> isize {
+    align_up(vector_length(where_) + 2, 2) as isize
+}
+
+fn nwords(x: usize, n_bits: usize) -> usize {
+    if n_bits <= N_WORD_BITS {
+        let elements_per_word = N_WORD_BITS / n_bits;
+        align_up(x, elements_per_word) / elements_per_word
+    } else {
+        x * (n_bits / N_WORD_BITS)
+    }
+}
+
+fn specialized_scav(nwords: usize) -> isize {
+    align_up(nwords + 2, 2) as isize
+}
+
+unsafe fn specialized_trans(object: Lispobj, nwords: usize) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded specialized vector.
+    unsafe { copy_large_or_unboxed(object, align_up(nwords + 2, 2), 2, PAGE_TYPE_UNBOXED) }
+}
+
+macro_rules! specialized_vector {
+    ($scav:ident, $trans:ident, $size:ident, $nwords:expr) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $scav(where_: *mut Lispobj, _header: Lispobj) -> isize {
+            let length = vector_length(where_);
+            specialized_scav($nwords(length))
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $trans(object: Lispobj) -> Lispobj {
+            let where_ = native_pointer(object) as *mut Lispobj;
+            let length = vector_length(where_);
+            unsafe { specialized_trans(object, $nwords(length)) }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $size(where_: *mut Lispobj) -> isize {
+            let length = vector_length(where_);
+            align_up($nwords(length) + 2, 2) as isize
+        }
+    };
+}
+
+specialized_vector!(scav_vector_nil, trans_vector_nil, size_vector_nil, |_length| 0);
+specialized_vector!(scav_vector_bit, trans_vector_bit, size_vector_bit, |length| nwords(length, 1));
+specialized_vector!(scav_base_string, trans_base_string, size_base_string, |length| nwords(length + 1, 8));
+specialized_vector!(scav_vector_unsigned_byte_2, trans_vector_unsigned_byte_2, size_vector_unsigned_byte_2, |length| nwords(length, 2));
+specialized_vector!(scav_vector_unsigned_byte_4, trans_vector_unsigned_byte_4, size_vector_unsigned_byte_4, |length| nwords(length, 4));
+specialized_vector!(scav_vector_unsigned_byte_8, trans_vector_unsigned_byte_8, size_vector_unsigned_byte_8, |length| nwords(length, 8));
+specialized_vector!(scav_vector_unsigned_byte_16, trans_vector_unsigned_byte_16, size_vector_unsigned_byte_16, |length| nwords(length, 16));
+specialized_vector!(scav_vector_unsigned_byte_32, trans_vector_unsigned_byte_32, size_vector_unsigned_byte_32, |length| nwords(length, 32));
+specialized_vector!(scav_vector_unsigned_byte_64, trans_vector_unsigned_byte_64, size_vector_unsigned_byte_64, |length| nwords(length, 64));
+specialized_vector!(scav_vector_unsigned_byte_128, trans_vector_unsigned_byte_128, size_vector_unsigned_byte_128, |length| nwords(length, 128));
+
+/// Weak pointer scav/trans/size.
+unsafe fn weak_pointer_vector_p(where_: *mut Lispobj) -> bool {
+    // SAFETY: WHERE is a weak pointer header.
+    unsafe { *where_ & 0x100 == 0 }
+}
+
+unsafe fn add_to_weak_pointer_chain(wp: *mut Lispobj) {
+    // SAFETY: WP is a weak pointer header in newspace.
+    unsafe {
+        let next = weak_pointer_chain as usize;
+        *wp = ((next as Lispobj) << 16) | (*wp & 0xffff);
+        weak_pointer_chain = wp;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_weakptr(where_: *mut Lispobj, _object: Lispobj) -> isize {
+    // SAFETY: WHERE is a weak pointer or weak vector header.
+    unsafe {
+        if weak_pointer_vector_p(where_) {
+            add_to_weak_vector_list(where_, *where_);
+            return size_vector_t(where_);
+        }
+        let wp = where_ as *mut u8;
+        if (*where_ >> 16) == 0 {
+            let pointee = *where_.add(1);
+            let breakable = is_lisp_pointer(pointee)
+                && (from_space_p(pointee)
+                    || (immobile_space_p(pointee)
+                        && ((*base_pointer(pointee) >> 24) & 0x1f) as c_int
+                            == from_space as c_int));
+            if breakable {
+                if forwarding_pointer_p(native_pointer(pointee)) {
+                    *where_.add(1) = forwarding_pointer_value(native_pointer(pointee));
+                } else {
+                    add_to_weak_pointer_chain(where_);
+                }
+            }
+        }
+        let _ = wp;
+        align_up(WEAK_POINTER_SIZE as usize, 2) as isize
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trans_weakptr(object: Lispobj) -> Lispobj {
+    // SAFETY: OBJECT is an unforwarded weak pointer.
+    unsafe {
+        let where_ = (object - OTHER_POINTER_LOWTAG as Lispobj) as *mut Lispobj;
+        if weak_pointer_vector_p(where_) {
+            copy_large_or_unboxed(object, size_vector_t(where_) as usize, 1, PAGE_TYPE_SMALL_MIXED)
+        } else {
+            copy_small_mixed(object, align_up(WEAK_POINTER_SIZE as usize, 2))
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn size_weakptr(where_: *mut Lispobj) -> isize {
+    // SAFETY: WHERE is a weak pointer header.
+    unsafe {
+        if weak_pointer_vector_p(where_) {
+            size_vector_t(where_)
+        } else {
+            align_up(WEAK_POINTER_SIZE as usize, 2) as isize
+        }
+    }
+}
+
 /// `gc_common_init`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_common_init() {
@@ -1362,6 +1735,10 @@ unsafe extern "C" {
     fn sb_ensure_cons_region_closed();
     fn sb_scav_ptr(index: u32, where_: *mut Lispobj, object: Lispobj) -> isize;
     fn sb_scavtab_call(widetag: u32, where_: *mut Lispobj, object: Lispobj) -> isize;
+    fn sb_alloc_region(index: c_int) -> *mut c_void;
+    fn sb_gc_copy_object(object: Lispobj, nwords: usize, region: *mut c_void, page_type: c_int) -> Lispobj;
+    fn sb_copy_potential_large_object(object: Lispobj, nwords: isize, region: *mut c_void, page_type: c_int) -> Lispobj;
+    fn sb_copy_unboxed_object(object: Lispobj, nwords: isize) -> Lispobj;
     fn enliven_immobile_obj(ptr: *mut Lispobj, rescan: c_int);
     fn sb_gc_cons_alloc(nbytes: isize) -> *mut c_void;
     fn sb_current_thread() -> *mut c_void;
