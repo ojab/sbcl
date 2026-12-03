@@ -62,6 +62,29 @@ pub struct HopscotchTable {
     rehashing: c_char,  // set to 1 during rehash
 }
 
+impl HopscotchTable {
+    pub(crate) const ZERO: Self = Self {
+        keys: core::ptr::null_mut(),
+        hops: core::ptr::null_mut(),
+        values: core::ptr::null_mut(),
+        get_value: None,
+        hash: None,
+        compare: None,
+        mask: 0,
+        hop_range: 0,
+        count: 0,
+        threshold: 0,
+        prev_size: 0,
+        mem_size: 0,
+        hit: SeekStats { n_seeks: 0, n_probes: 0 },
+        miss: SeekStats { n_seeks: 0, n_probes: 0 },
+        value_size: 0,
+        hashfun: 0,
+        resized: 0,
+        rehashing: 0,
+    };
+}
+
 pub(crate) const HOPSCOTCH_HASH_FUN_DEFAULT: i32 = 1;
 pub(crate) const HOPSCOTCH_HASH_FUN_MIX: i32 = 2;
 const HOPSCOTCH_STRING_HASH: i32 = 3;

@@ -17,7 +17,7 @@
 // TODO: wrap the remaining unsafe operations in explicit blocks.
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int, c_uint, c_void};
 
 use crate::genesis::{
     BIGNUM_WIDETAG, CHARACTER_WIDETAG, CLOSURE_WIDETAG, CODE_HEADER_WIDETAG,
@@ -52,7 +52,7 @@ use crate::offsets::{
     OFFSET_VECTOR__DATA, OFFSET_VECTOR__LENGTH_, NIL_SYMBOL_SLOTS_END_OFFSET,
     NIL_SYMBOL_SLOTS_OFFSET, NSIG, STARTING_THREADS_VALUE_OFFSET,
     STATIC_SPACE_OBJECTS_OFFSET, T_SYMBOL_SLOTS_END_OFFSET, T_SYMBOL_SLOTS_OFFSET,
-    TLS_GC_PIN_CODE_PAGES, TLS_GC_INHIBIT, TLS_GC_PENDING,
+    THREAD_PAGE_FLAG, TLS_GC_PIN_CODE_PAGES, TLS_GC_INHIBIT, TLS_GC_PENDING,
     FREE_TLS_INDEX_VALUE_OFFSET, FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX, REG_SP,
     OFFSET_CODE__DEBUG_INFO, OFFSET_PAGE__GEN, OFFSET_PAGE__SCAN_START_OFFSET_,
     OFFSET_PAGE__TYPE, OFFSET_PAGE__WORDS_USED, OPEN_REGION_PAGE_FLAG, PAGE_TYPE_BOXED, PAGE_TYPE_CODE,
@@ -80,7 +80,6 @@ const NUM_NEW_AREAS: usize = 512;
 
 unsafe extern "C" {
     fn sb_current_thread() -> *mut c_void;
-    fn page_cards_all_marked_nonsticky(page: c_int) -> c_int;
     fn gc_heap_exhausted_error_or_lose(available: isize, requested: isize) -> !;
     fn sb_gc_copy_object(
         object: Lispobj,
@@ -93,37 +92,69 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
-    static mut page_table: *mut u8;
-    static mut page_table_pages: c_int;
-    static mut gc_page_pins: *mut u8;
-    static mut gc_active_p: bool;
-    static mut bytes_allocated: usize;
-    static mut gc_card_mark: *mut u8;
-    static mut gc_card_table_mask: isize;
-    static mut from_space: c_char;
-    static mut new_space: c_char;
-    static mut conservative_stack: bool;
-    static mut pinned_objects: crate::hopscotch::HopscotchTable;
-    static mut root_boxed_words_scanned: c_int;
-    static mut root_vector_words_scanned: c_int;
-    static mut root_mixed_words_scanned: c_int;
-    static mut gc_pin_count: c_int;
-    static mut gc_pinned_nwords: usize;
-    static mut gencgc_verbose: c_int;
     static mut widetag_names: [*const core::ffi::c_char; 64];
-    static mut save_lisp_gc_iteration: c_int;
-    static mut n_lisp_gcs: c_int;
-    static mut small_generation_limit: c_char;
     static mut pre_verify_gen_0: c_int;
     static mut dynamic_space_size: usize;
     static mut bytes_consed_between_gcs: usize;
-    static mut auto_gc_trigger: usize;
-    static mut large_allocation: usize;
     static mut finalizer_thread_runflag: c_int;
-    static mut lisp_init_function: Lispobj;
-    static mut gencgc_alloc_profiler: c_int;
-    fn gc_dispose_private_pages();
 }
+
+#[unsafe(no_mangle)]
+pub static mut page_table: *mut u8 = core::ptr::null_mut();
+#[unsafe(no_mangle)]
+pub static mut page_table_pages: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut gc_page_pins: *mut u8 = core::ptr::null_mut();
+#[unsafe(no_mangle)]
+pub static mut gc_active_p: bool = false;
+#[unsafe(no_mangle)]
+pub static mut bytes_allocated: usize = 0;
+#[unsafe(no_mangle)]
+pub static mut auto_gc_trigger: usize = 0;
+#[unsafe(no_mangle)]
+pub static mut gc_card_mark: *mut u8 = core::ptr::null_mut();
+#[unsafe(no_mangle)]
+pub static mut gc_card_table_mask: isize = 0;
+#[unsafe(no_mangle)]
+pub static mut gc_card_table_nbits: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut from_space: c_char = 0;
+#[unsafe(no_mangle)]
+pub static mut new_space: c_char = 0;
+#[unsafe(no_mangle)]
+pub static mut conservative_stack: bool = true;
+#[unsafe(no_mangle)]
+pub static mut pinned_objects: crate::hopscotch::HopscotchTable =
+    crate::hopscotch::HopscotchTable::ZERO;
+#[unsafe(no_mangle)]
+pub static mut root_boxed_words_scanned: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut root_vector_words_scanned: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut root_mixed_words_scanned: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut gc_pin_count: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut gc_pinned_nwords: usize = 0;
+#[unsafe(no_mangle)]
+pub static mut gencgc_verbose: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut save_lisp_gc_iteration: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut n_lisp_gcs: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut small_generation_limit: c_char = 1;
+#[unsafe(no_mangle)]
+pub static mut large_allocation: usize = 0;
+#[unsafe(no_mangle)]
+pub static mut lisp_init_function: Lispobj = 0;
+#[unsafe(no_mangle)]
+pub static mut gencgc_alloc_profiler: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut show_gc_generation_throughput: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut tot_gc_nsec: core::ffi::c_long = 0;
+
 
 #[repr(C)]
 pub struct AllocRegion {
@@ -463,7 +494,7 @@ unsafe fn page_extensible_p(index: c_int, generation: c_char, page_type: c_int) 
     let attributes = unsafe { *page_ptr(index).add(OFFSET_PAGE__TYPE).cast::<i16>() };
     let expected = ((generation as i16) << 8) | page_type as i16;
     attributes == expected
-        && unsafe { page_cards_all_marked_nonsticky(index) } != 0
+        && page_cards_all_marked_nonsticky(index) != 0
 }
 
 unsafe fn find_single_page(page_type: c_int, nbytes: isize, generation: c_char) -> c_int {
@@ -1117,7 +1148,7 @@ pub unsafe extern "C" fn adjust_obj_ptes(
         && unsafe { page_type_of(page) as c_int } == old_allocated
         && unsafe { page_scan_start_offset(page) } == npage_bytes(page - first_page)
     {
-        debug_assert!(unsafe { page_cards_all_marked_nonsticky(page) } != 0);
+        debug_assert!(page_cards_all_marked_nonsticky(page) != 0);
         // The tail of a shrunken object must already have been zeroed.
         let words = page_address(page).cast::<Lispobj>();
         for i in 0..(GENCGC_PAGE_BYTES as usize / N_WORD_BYTES) {
@@ -4341,6 +4372,581 @@ pub unsafe extern "C" fn really_note_transporting(
     gc_assert(old < limit, b"transporting pointer is outside its page\0");
 }
 
+
+
+/// `count_immobile_objects`.
+///
+/// # Safety
+///
+/// The immobile spaces are initialized.
+unsafe fn count_immobile_objects(generation: c_int, res: &mut [c_int; 3]) -> bool {
+    let mut where_ = unsafe { crate::globals::FIXEDOBJ_SPACE_START } as *mut Lispobj;
+    let fixedobj_end = unsafe { crate::globals::fixedobj_free_pointer };
+    if !where_.is_null() {
+        while where_ < fixedobj_end {
+            if unsafe { crate::immobile_space::immobile_obj_generation(where_) } == generation {
+                match unsafe { widetag_of(where_.cast()) } {
+                    INSTANCE_WIDETAG => res[0] += 1,
+                    SYMBOL_WIDETAG => res[1] += 1,
+                    _ => {}
+                }
+            }
+            where_ = unsafe { where_.add(object_size(where_.cast()) as usize) };
+        }
+    }
+    where_ = unsafe { crate::globals::TEXT_SPACE_START } as *mut Lispobj;
+    let text_end = unsafe { crate::globals::text_space_highwatermark };
+    while where_ < text_end {
+        if unsafe { widetag_of(where_.cast()) } != FILLER_WIDETAG
+            && unsafe { crate::immobile_space::immobile_obj_generation(where_) } == generation
+        {
+            res[2] += 1;
+        }
+        where_ = unsafe { where_.add(object_size(where_.cast()) as usize) };
+    }
+    res[0] | res[1] | res[2] != 0
+}
+
+/// `count_generation_pages`.
+///
+/// # Safety
+///
+/// The page table is initialized.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn count_generation_pages(
+    generation: c_char,
+    n_dirty: *mut c_int,
+) -> c_int {
+    let mut total: c_int = 0;
+    let mut dirty: c_int = 0;
+    let mut i: c_int = 0;
+    while i < unsafe { next_free_page } {
+        if !unsafe { page_free_p(i) } && unsafe { page_gen(i) } == generation {
+            total += 1;
+            let mut card = unsafe { crate::gc_common::page_to_card_index(i as usize) };
+            let mut j = 0;
+            while j < CARDS_PER_PAGE {
+                if card_dirtyp(card) {
+                    dirty += 1;
+                }
+                card += 1;
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    if !n_dirty.is_null() {
+        unsafe { *n_dirty = (dirty + CARDS_PER_PAGE as c_int - 1) / CARDS_PER_PAGE as c_int };
+    }
+    total
+}
+
+unsafe fn report_output(filedes: c_int, file: *mut libc::FILE, bytes: &[u8]) {
+    if !file.is_null() {
+        unsafe {
+            libc::fwrite(
+                bytes.as_ptr().cast::<c_void>(),
+                1,
+                bytes.len(),
+                file,
+            )
+        };
+    }
+    if filedes >= 0 {
+        unsafe { libc::write(filedes, bytes.as_ptr().cast::<c_void>(), bytes.len()) };
+    }
+}
+
+/// `gc_gen_report_to_file`.
+///
+/// # Safety
+///
+/// FILE must be a writable stream, or FILEDES a writable descriptor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_gen_report_to_file(filedes: c_int, file: *mut libc::FILE) {
+    let header1 = *b"     | Immobile Objects |\n";
+    unsafe { report_output(filedes, file, &header1) };
+    let header2 = *b" Gen layout symbol   code  Boxed   Cons    Raw   Code  SmMix  Mixed  LgRaw LgCode  LgMix Waste%       Alloc        Trig   Dirty GCs Mem-age\n";
+    unsafe { report_output(filedes, file, &header2) };
+
+    let mut immobile_matrix = [[0 as c_int; 3]; 8];
+    let mut immobile_totals = [0 as c_int; 3];
+    let mut have_immobile_obj: c_int = 0;
+    let mut gen_num: c_int = 0;
+    while gen_num <= 6 {
+        if unsafe { count_immobile_objects(gen_num, &mut immobile_matrix[gen_num as usize]) } {
+            have_immobile_obj |= 1 << gen_num;
+        }
+        immobile_totals[0] += immobile_matrix[gen_num as usize][0];
+        immobile_totals[1] += immobile_matrix[gen_num as usize][1];
+        immobile_totals[2] += immobile_matrix[gen_num as usize][2];
+        gen_num += 1;
+    }
+    let mut begin: c_int = 0;
+    while begin <= PSEUDO_STATIC_GENERATION as c_int {
+        if (have_immobile_obj >> begin) & 1 != 0
+            || unsafe { generation_bytes_allocated_value(begin as c_char) } != 0
+        {
+            break;
+        }
+        begin += 1;
+    }
+    let mut end: c_int = SCRATCH_GENERATION as c_int;
+    while end >= 0 {
+        if unsafe { generation_bytes_allocated_value(end as c_char) } != 0 {
+            break;
+        }
+        end -= 1;
+    }
+
+    let mut linebuf = [0 as c_char; 180];
+    let mut coltot = [0 as c_int; 9];
+    let mut eden_words_allocated: usize = 0;
+    let mut eden_pages: c_int = 0;
+    gen_num = begin;
+    while gen_num <= end {
+        let mut pagect = [0 as c_int; 9];
+        let objct = immobile_matrix[gen_num as usize];
+        if gen_num == 0 {
+            let mut page: c_int = 0;
+            while page < unsafe { next_free_page } {
+                if unsafe { page_gen(page) } == 0
+                    && unsafe { page_type_of(page) } as usize & THREAD_PAGE_FLAG != 0
+                {
+                    let column = match unsafe { page_type_of(page) } as usize
+                        & !(THREAD_PAGE_FLAG)
+                    {
+                        PAGE_TYPE_BOXED => 0,
+                        PAGE_TYPE_CONS => 1,
+                        PAGE_TYPE_CODE => 3,
+                        PAGE_TYPE_MIXED => 5,
+                        _ => {
+                            lose_int(b"Bad eden page subtype: %x\0", unsafe { page_type_of(page) } as c_int);
+                        }
+                    };
+                    pagect[column] += 1;
+                    coltot[column] += 1;
+                    eden_pages += 1;
+                    eden_words_allocated += unsafe { page_words_used(page) };
+                }
+                page += 1;
+            }
+            let waste = npage_bytes(eden_pages)
+                .wrapping_sub(eden_words_allocated << WORD_SHIFT);
+            let pct_waste = if eden_pages > 0 {
+                waste as f64 / npage_bytes(eden_pages) as f64 * 100.0
+            } else {
+                0.0
+            };
+            if eden_pages != 0 {
+                unsafe { libc::printf(c"HORKED\n".as_ptr()) };
+                let objct3 = immobile_matrix[(gen_num as usize + 1).min(7)][0];
+                let linelen = unsafe {
+                    libc::snprintf(
+                        linebuf.as_mut_ptr(),
+                        linebuf.len(),
+                        c"  E %6d %6d %6d %6d %7d%7d%14d%14d%28.1f %11lu\n".as_ptr(),
+                        objct[0],
+                        objct[1],
+                        objct[2],
+                        objct3,
+                        pagect[0],
+                        pagect[1],
+                        pagect[3],
+                        pagect[5],
+                        pct_waste,
+                        eden_words_allocated << WORD_SHIFT,
+                    )
+                } as usize;
+                unsafe {
+                    report_output(
+                        filedes,
+                        file,
+                        core::slice::from_raw_parts(linebuf.as_ptr().cast::<u8>(), linelen),
+                    )
+                };
+            }
+            pagect = [0; 9];
+        }
+        let mut words_allocated: usize = 0;
+        let mut tot_pages: c_int = 0;
+        let mut page: c_int = 0;
+        while page < unsafe { next_free_page } {
+            if !unsafe { page_free_p(page) }
+                && unsafe { page_gen(page) } as c_int == gen_num
+                && unsafe { page_type_of(page) } as usize & THREAD_PAGE_FLAG == 0
+            {
+                let kind = unsafe { page_type_of(page) } as usize
+                    & (SINGLE_OBJECT_FLAG | PAGE_TYPE_MASK);
+                let column = match kind {
+                    PAGE_TYPE_BOXED => 0,
+                    PAGE_TYPE_CONS => 1,
+                    PAGE_TYPE_UNBOXED => 2,
+                    PAGE_TYPE_CODE => 3,
+                    PAGE_TYPE_SMALL_MIXED => 4,
+                    PAGE_TYPE_MIXED => 5,
+                    x if x == SINGLE_OBJECT_FLAG | PAGE_TYPE_UNBOXED => 6,
+                    x if x == SINGLE_OBJECT_FLAG | PAGE_TYPE_CODE => 7,
+                    x if x == SINGLE_OBJECT_FLAG | PAGE_TYPE_MIXED => 8,
+                    _ => {
+                        lose_int(
+                            b"Invalid page type %#x\0",
+                            unsafe { page_type_of(page) } as c_int,
+                        );
+                    }
+                };
+                pagect[column] += 1;
+                coltot[column] += 1;
+                tot_pages += 1;
+                words_allocated += unsafe { page_words_used(page) };
+            }
+            page += 1;
+        }
+        let generation = gen_num as c_char;
+        if gen_num == 0 {
+            gc_assert(
+                unsafe { generation_bytes_allocated_value(generation) }
+                    == (words_allocated + eden_words_allocated) << WORD_SHIFT,
+                b"generation 0 allocation accounting mismatch\0",
+            );
+        }
+        let mut n_dirty: c_int = 0;
+        unsafe { count_generation_pages(generation, &mut n_dirty) };
+        let waste = npage_bytes(tot_pages)
+            .wrapping_sub(words_allocated << WORD_SHIFT);
+        let pct_waste = if tot_pages > 0 {
+            waste as f64 / npage_bytes(tot_pages) as f64 * 100.0
+        } else {
+            0.0
+        };
+        let mut linelen = unsafe {
+            libc::snprintf(
+                linebuf.as_mut_ptr(),
+                linebuf.len(),
+                c"  %d %6d %6d %6d%7d%7d%7d%7d%7d%7d%7d%7d%7d %6.1f %11lu %11lu".as_ptr(),
+                gen_num,
+                objct[0],
+                objct[1],
+                objct[2],
+                pagect[0],
+                pagect[1],
+                pagect[2],
+                pagect[3],
+                pagect[4],
+                pagect[5],
+                pagect[6],
+                pagect[7],
+                pagect[8],
+                pct_waste,
+                words_allocated << WORD_SHIFT,
+                generation_gc_trigger(generation),
+            )
+        } as usize;
+        if gen_num == 0 {
+            let extra = b"       -";
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    extra.as_ptr().cast::<c_char>(),
+                    linebuf.as_mut_ptr().add(linelen),
+                    extra.len(),
+                )
+            };
+            linelen += extra.len();
+        } else {
+            linelen += unsafe {
+                libc::snprintf(
+                    linebuf.as_mut_ptr().add(linelen),
+                    linebuf.len() - linelen,
+                    c" %7d".as_ptr(),
+                    n_dirty,
+                )
+            } as usize;
+        }
+        linelen += unsafe {
+            libc::snprintf(
+                linebuf.as_mut_ptr().add(linelen),
+                linebuf.len() - linelen,
+                c" %3d %7.4f\n".as_ptr(),
+                generation_num_gc(generation),
+                crate::alloc::generation_average_age(generation as u8),
+            )
+        } as usize;
+        unsafe {
+            report_output(
+                filedes,
+                file,
+                core::slice::from_raw_parts(linebuf.as_ptr().cast::<u8>(), linelen),
+            )
+        };
+        gen_num += 1;
+    }
+    let mut tot_pages: c_int = 0;
+    for column in coltot {
+        tot_pages += column;
+    }
+    let waste = npage_bytes(tot_pages).wrapping_sub(unsafe { bytes_allocated });
+    let pct_waste = if npage_bytes(tot_pages) > 0 {
+        waste as f64 / npage_bytes(tot_pages) as f64 * 100.0
+    } else {
+        0.0
+    };
+    let heap_use_frac = 100.0 * unsafe { bytes_allocated } as f64
+        / unsafe { dynamic_space_size } as f64;
+    let linelen = unsafe {
+        libc::snprintf(
+            linebuf.as_mut_ptr(),
+            linebuf.len(),
+            c"Tot %6d %6d %6d%7d%7d%7d%7d%7d%7d%7d%7d%7d %6.1f%12lu [%.1f%% of %lu max]\n".as_ptr(),
+            immobile_totals[0],
+            immobile_totals[1],
+            immobile_totals[2],
+            coltot[0],
+            coltot[1],
+            coltot[2],
+            coltot[3],
+            coltot[4],
+            coltot[5],
+            coltot[6],
+            coltot[7],
+            coltot[8],
+            pct_waste,
+            bytes_allocated,
+            heap_use_frac,
+            dynamic_space_size,
+        )
+    } as usize;
+    unsafe {
+        report_output(
+            filedes,
+            file,
+            core::slice::from_raw_parts(linebuf.as_ptr().cast::<u8>(), linelen),
+        )
+    };
+}
+
+
+
+/// `page_cards_all_marked_nonsticky`.
+#[unsafe(no_mangle)]
+pub extern "C" fn page_cards_all_marked_nonsticky(page: c_int) -> c_int {
+    unsafe {
+        crate::gc_common::cardseq_all_marked_nonsticky(
+            crate::gc_common::page_to_card_index(page as usize),
+        ) as c_int
+    }
+}
+
+unsafe fn unboxed_region() -> *mut u8 {
+    core::ptr::addr_of_mut!(gc_alloc_region)
+        .cast::<u8>()
+        .wrapping_add(2 * core::mem::size_of::<AllocRegion>())
+}
+
+/// `gc_general_alloc`, from gencgc-impl.h.
+unsafe fn gc_general_alloc(region: *mut u8, nbytes: isize, page_type: c_int) -> *mut u8 {
+    let free = unsafe { region_free(region) } as *mut u8;
+    let new_free = unsafe { free.add(nbytes as usize) };
+    if new_free as usize <= unsafe { region_end(region) } as usize {
+        unsafe { set_region_free(region, new_free.cast()) };
+        return free;
+    }
+    unsafe { collector_alloc_fallback(region, nbytes, page_type) }.cast()
+}
+
+/// `sb_gc_alloc_unboxed`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sb_gc_alloc_unboxed(nbytes: usize) -> *mut u8 {
+    unsafe { gc_general_alloc(unboxed_region(), nbytes as isize, PAGE_TYPE_UNBOXED_U32) }
+}
+
+/// `ensure_region_closed_unboxed`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ensure_region_closed_unboxed() {
+    unsafe { ensure_region_closed(unboxed_region(), PAGE_TYPE_UNBOXED_U32) };
+}
+
+
+/// `gc_show_pte`.
+///
+/// # Safety
+///
+/// F must be an open stream.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_show_pte(obj: Lispobj, f: *mut libc::FILE) {
+    let mut marks = [0 as c_char; 1 + CARDS_PER_PAGE];
+    let mut page = crate::gc_common::find_page_index(obj as *mut c_void);
+    if page >= 0 {
+        unsafe {
+            libc::fprintf(
+                f,
+                c"page %d base %p gen %d type %x ss %p used %x".as_ptr(),
+                page,
+                page_address(page),
+                page_gen(page) as c_int,
+                page_type_of(page) as c_uint,
+                page_scan_start(page),
+                page_bytes_used(page) as c_uint,
+            );
+            if page_starts_contiguous_block_p(page) {
+                libc::fprintf(f, c" startsblock".as_ptr());
+            }
+            if page_ends_contiguous_block_p(page, page_gen(page)) {
+                libc::fprintf(f, c" endsblock".as_ptr());
+            }
+            libc::fprintf(
+                f,
+                c" (%s)\n".as_ptr(),
+                crate::gc_common::page_card_mark_string(page as usize, marks.as_mut_ptr()),
+            );
+        }
+        return;
+    }
+    page = crate::immobile_space::find_text_page_index(obj as *mut c_void);
+    if page >= 0 {
+        let mut genstring = [0 as c_char; 9];
+        let gens = unsafe { *crate::immobile_space::text_page_genmask.add(page as usize) };
+        for (i, slot) in genstring.iter_mut().take(8).enumerate() {
+            *slot = if gens & (1 << i) != 0 {
+                b'0' as c_char + i as c_char
+            } else {
+                b'-' as c_char
+            };
+        }
+        unsafe {
+            libc::fprintf(
+                f,
+                c"page %d (v) base %p gens %s ss=%p%s\n".as_ptr(),
+                page,
+                crate::immobile_space::text_page_address(page),
+                genstring.as_ptr(),
+                crate::immobile_space::text_page_scan_start(page),
+                if card_markedp(obj as *mut c_void) {
+                    c"".as_ptr()
+                } else {
+                    c" WP".as_ptr()
+                },
+            );
+        }
+        return;
+    }
+    page = crate::immobile_space::find_fixedobj_page_index(obj as *mut c_void);
+    if page >= 0 {
+        unsafe {
+            libc::fprintf(
+                f,
+                c"page %d (f) align %d gens %x%s\n".as_ptr(),
+                page,
+                crate::immobile_space::fixedobj_page_obj_align(page) >> WORD_SHIFT,
+                crate::immobile_space::fixedobj_page_gens(page) as c_int,
+                if card_markedp(obj as *mut c_void) {
+                    c"".as_ptr()
+                } else {
+                    c" WP".as_ptr()
+                },
+            );
+        }
+        return;
+    }
+    unsafe { libc::fprintf(f, c"not in GC'ed space\n".as_ptr()) };
+}
+
+const GC_PRIVATE_CONS_GENERATION: c_char = PSEUDO_STATIC_GENERATION as c_char;
+static mut PRIVATE_CONS_PAGE_CHAIN: c_int = -1;
+static mut PRIVATE_CONS_RECYCLE_LIST: *mut Lispobj = core::ptr::null_mut();
+
+/// `private_cons_impl`: a cons from the GC's private page chain.
+unsafe fn private_cons_impl() -> *mut Lispobj {
+    let mut page = unsafe { PRIVATE_CONS_PAGE_CHAIN };
+    if page >= 0 {
+        let bytes_used = unsafe { page_bytes_used(page) };
+        if bytes_used < GENCGC_PAGE_BYTES as usize {
+            let cons = unsafe { page_address(page).add(bytes_used) }.cast::<Lispobj>();
+            unsafe { set_page_bytes_used(page, bytes_used + 2 * N_WORD_BYTES) };
+            return cons;
+        }
+    }
+    page = unsafe { get_alloc_start_page(PAGE_TYPE_UNBOXED as u32) };
+    let last_page = unsafe {
+        gc_find_freeish_pages(
+            &mut page,
+            GENCGC_PAGE_BYTES as isize,
+            SINGLE_FLAG | PAGE_TYPE_UNBOXED_U32,
+            GC_PRIVATE_CONS_GENERATION,
+        )
+    };
+    unsafe { set_alloc_start_page(PAGE_TYPE_UNBOXED as u32, page) };
+    gc_assert(last_page == page, b"private cons page spans multiple pages\0");
+    unsafe {
+        set_page_gen(page, GC_PRIVATE_CONS_GENERATION);
+        set_page_type(page, PAGE_TYPE_UNBOXED as u8);
+        crate::gc_common::prepare_pages(true, page, page, PAGE_TYPE_UNBOXED_U32, -1);
+    }
+    let page_header = page_address(page).cast::<Lispobj>();
+    let tail = unsafe { PRIVATE_CONS_PAGE_CHAIN };
+    unsafe {
+        *page_header = 0;
+        *page_header.add(1) = if tail >= 0 {
+            page_address(tail) as Lispobj
+        } else {
+            0
+        };
+        PRIVATE_CONS_PAGE_CHAIN = page;
+    }
+    let bytes_used = 2 * N_WORD_BYTES;
+    let cons = unsafe { page_header.add(2) };
+    unsafe { set_page_bytes_used(page, bytes_used + 2 * N_WORD_BYTES) };
+    cons
+}
+
+/// `gc_private_cons`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_private_cons(car: usize, cdr: usize) -> usize {
+    let mut cons = unsafe { PRIVATE_CONS_RECYCLE_LIST };
+    if !cons.is_null() {
+        unsafe { PRIVATE_CONS_RECYCLE_LIST = *cons.add(1) as *mut Lispobj };
+    } else {
+        cons = unsafe { private_cons_impl() };
+    }
+    unsafe {
+        *cons = car as Lispobj;
+        *cons.add(1) = cdr as Lispobj;
+    }
+    cons as usize
+}
+
+/// `gc_private_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_private_free(list: *mut Lispobj) {
+    let head = list;
+    let mut list = list;
+    while unsafe { *list.add(1) } != 0 {
+        list = unsafe { *list.add(1) as *mut Lispobj };
+    }
+    unsafe {
+        *list.add(1) = PRIVATE_CONS_RECYCLE_LIST as Lispobj;
+        PRIVATE_CONS_RECYCLE_LIST = head;
+    }
+}
+
+/// `gc_dispose_private_pages`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_dispose_private_pages() {
+    unsafe { PRIVATE_CONS_RECYCLE_LIST = core::ptr::null_mut() };
+    if unsafe { PRIVATE_CONS_PAGE_CHAIN } >= 0 {
+        let mut list = unsafe { page_address(PRIVATE_CONS_PAGE_CHAIN) }.cast::<Lispobj>();
+        while !list.is_null() {
+            let index = crate::gc_common::find_page_index(list.cast());
+            let next = unsafe { *list.add(1) } as *mut Lispobj;
+            unsafe {
+                set_page_need_to_zero(index, true);
+                set_page_bytes_used(index, 0);
+                reset_page_flags(index);
+            }
+            list = next;
+        }
+        unsafe { PRIVATE_CONS_PAGE_CHAIN = -1 };
+    }
+}
 
 const VERIFY_VERBOSE: usize = 1 << 4;
 const VERIFY_AGGRESSIVE: usize = 1 << 7;

@@ -453,6 +453,7 @@ int main(void)
     printf("#define RUST_HASHTABLE_WEAKNESS_SHIFT %d\n", 6);
     printf("#define RUST_SINGLE_OBJECT_FLAG %d\n", SINGLE_OBJECT_FLAG);
     printf("#define RUST_OPEN_REGION_PAGE_FLAG %d\n", OPEN_REGION_PAGE_FLAG);
+    printf("#define RUST_THREAD_PAGE_FLAG %d\n", THREAD_PAGE_FLAG);
     printf("#define RUST_FREE_PAGE_FLAG %d\n", FREE_PAGE_FLAG);
     printf("#define RUST_MAX_CONSES_PER_PAGE %d\n", MAX_CONSES_PER_PAGE);
     printf("#define RUST_GENCGC_PAGE_WORDS %d\n", GENCGC_PAGE_WORDS);

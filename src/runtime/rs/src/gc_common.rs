@@ -2540,7 +2540,7 @@ pub(crate) unsafe fn page_to_card_index(page: usize) -> usize {
     unsafe { addr_to_card_index(crate::globals::DYNAMIC_SPACE_START + page * GENCGC_PAGE_BYTES as usize) }
 }
 
-unsafe fn cardseq_all_marked_nonsticky(card: usize) -> bool {
+pub(crate) unsafe fn cardseq_all_marked_nonsticky(card: usize) -> bool {
     // SAFETY: CARD indexes the card-mark array.
     unsafe {
         let mark = gc_card_mark.add(card).cast::<u64>();

@@ -323,7 +323,7 @@ pub(crate) fn fixedobj_page_address(page: c_int) -> *mut u8 {
     }
 }
 
-fn text_page_address(page: c_int) -> *mut u8 {
+pub(crate) fn text_page_address(page: c_int) -> *mut u8 {
     // SAFETY: plain globals.
     unsafe {
         (crate::globals::TEXT_SPACE_START + page as usize * IMMOBILE_CARD_BYTES as usize)
@@ -376,6 +376,11 @@ fn fixedobj_page_wp(page: c_int) -> bool {
 fn set_wp_flag(page: c_int, bits: u32) {
     // SAFETY: page index is in range.
     unsafe { (*fixedobj_page(page)).set_flags(bits) }
+}
+
+pub(crate) fn fixedobj_page_gens(page: c_int) -> u8 {
+    // SAFETY: page index is in range.
+    unsafe { (*fixedobj_page(page)).gens() }
 }
 
 pub(crate) fn fixedobj_page_obj_align(page: c_int) -> c_int {
