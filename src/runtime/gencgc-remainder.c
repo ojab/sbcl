@@ -270,6 +270,8 @@ extern void move_pinned_pages_to_newspace(void);
 extern void scavenge_newspace(generation_index_t generation);
 extern void unprotect_oldspace(void);
 extern void write_protect_generation_pages(generation_index_t generation);
+extern void pin_object(lispobj object);
+extern int sb_introspect_pinnedp(lispobj obj);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -853,10 +855,6 @@ static void obliterate_nonpinned_words()
     }
 }
 
-int sb_introspect_pinnedp(lispobj obj) {
-    return hopscotch_containsp(&pinned_objects, obj);
-}
-
 /* Add 'object' to the hashtable, and if the object is a code component,
  * then also add all of the embedded simple-funs.
  * It is OK to call this function on an object which is already pinned-
@@ -880,54 +878,6 @@ int sb_introspect_pinnedp(lispobj obj) {
  * the number of keys in the hashtable.
  */
 #define PAGE_PINNED 0xFF
-static void pin_object(lispobj object)
-{
-    if (!compacting_p()) {
-        gc_mark_obj(object);
-        return;
-    }
-
-    lispobj* object_start = native_pointer(object);
-    page_index_t page = find_page_index(object_start);
-
-    /* Large object: the 'pinned' bit in the PTE on the first page should be definitive
-     * for that object. However, all occupied pages have to marked pinned,
-     * because move_pinned_pages_to_newspace() looks at pages as if they're independent.
-     * That seems to be the only place that cares how many pages' pinned bits are affected
-     * here for large objects, though I do wonder why we can't move the object right now
-     * and be done with it */
-    if (page_single_obj_p(page)) {
-        if (gc_page_pins[page]) return;
-        sword_t nwords = object_size(object_start);
-        maybe_adjust_large_object(object_start, page, nwords);
-        page_index_t last_page = find_page_index(object_start + nwords - 1);
-        while (page <= last_page) gc_page_pins[page++] = PAGE_PINNED;
-        return;
-    }
-
-    // Multi-object page (the usual case) - presence in the hash table is the pinned criterion.
-    // The 'pinned' bit is a coarse-grained test of whether to bother looking in the table.
-    if (hopscotch_containsp(&pinned_objects, object)) return;
-
-    hopscotch_insert(&pinned_objects, object, 1);
-    unsigned int addr_lowpart = object & (GENCGC_PAGE_BYTES-1);
-    // Divide the page into 8 parts, mark that part pinned
-    gc_page_pins[page] |= 1 << (addr_lowpart / (GENCGC_PAGE_BYTES/8));
-    struct code* maybe_code = (struct code*)native_pointer(object);
-    // Avoid iterating over embedded simple-funs until the debug info is set.
-    // Prior to that, the unboxed payload will contain random bytes.
-    // There can't be references to any of the simple-funs
-    // until the object is fully constructed.
-    if (widetag_of(&maybe_code->header) == CODE_HEADER_WIDETAG && maybe_code->debug_info) {
-        for_each_simple_fun(i, fun, maybe_code, 0, {
-            hopscotch_insert(&pinned_objects, make_lispobj(fun, FUN_POINTER_LOWTAG), 1);
-            addr_lowpart = (uword_t)fun & (GENCGC_PAGE_BYTES-1);
-            gc_page_pins[find_page_index(fun)] |=
-                1 << (addr_lowpart / (GENCGC_PAGE_BYTES/8));
-        })
-    }
-}
-
 /* Additional logic for soft marks: any word that is potentially a
  * tagged pointer to a page being written must preserve the mark regardless
  * of what update_writeprotection() thinks. That's because the mark is set

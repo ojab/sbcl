@@ -31,8 +31,8 @@ use crate::offsets::{
     NUM_GENERATIONS, OFFSET_ALLOC_REGION__END_ADDR, OFFSET_ALLOC_REGION__FREE_POINTER,
     OFFSET_ALLOC_REGION__START_ADDR, OFFSET_EXTRA_THREAD_DATA__CONS_PAGE_HINT,
     OFFSET_EXTRA_THREAD_DATA__MIXED_PAGE_HINT, OFFSET_GENERATION__BYTES_ALLOCATED,
-    OFFSET_PAGE__GEN, OFFSET_PAGE__SCAN_START_OFFSET_, OFFSET_PAGE__TYPE,
-    OFFSET_PAGE__WORDS_USED, OPEN_REGION_PAGE_FLAG, PAGE_TYPE_BOXED, PAGE_TYPE_CODE,
+    OFFSET_CODE__DEBUG_INFO, OFFSET_PAGE__GEN, OFFSET_PAGE__SCAN_START_OFFSET_,
+    OFFSET_PAGE__TYPE, OFFSET_PAGE__WORDS_USED, OPEN_REGION_PAGE_FLAG, PAGE_TYPE_BOXED, PAGE_TYPE_CODE,
     PAGE_TYPE_CONS, PAGE_TYPE_MASK, PAGE_TYPE_MIXED, PAGE_TYPE_SMALL_MIXED,
     PAGE_TYPE_UNBOXED, PAGE_WORDS_USED_MASK, SCRATCH_GENERATION, SINGLE_OBJECT_FLAG,
     SIZEOF_GENERATION, SIZEOF_PAGE, WORD_SHIFT,
@@ -76,6 +76,7 @@ unsafe extern "C" {
     static mut from_space: c_char;
     static mut new_space: c_char;
     static mut conservative_stack: bool;
+    static mut pinned_objects: crate::hopscotch::HopscotchTable;
 }
 
 #[repr(C)]
@@ -1828,6 +1829,84 @@ pub unsafe extern "C" fn write_protect_generation_pages(generation: c_char) {
             }
         }
         page += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sb_introspect_pinnedp(obj: Lispobj) -> c_int {
+    unsafe { crate::hopscotch::hopscotch_containsp(core::ptr::addr_of_mut!(pinned_objects), obj) }
+}
+
+/// Pin OBJECT, and every embedded simple-fun when it is a code object.
+///
+/// # Safety
+///
+/// OBJECT must be a pointer into from_space.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pin_object(object: Lispobj) {
+    if !compacting_p() {
+        unsafe { crate::fullcgc::gc_mark_obj(object) };
+        return;
+    }
+
+    let object_start = native_pointer(object).cast::<Lispobj>() as *mut Lispobj;
+    let page = crate::gc_common::find_page_index(object_start.cast());
+    debug_assert!(page >= 0 && page < unsafe { page_table_pages });
+
+    if unsafe { page_single_obj_p(page) } {
+        if unsafe { *gc_page_pins.add(page as usize) } != 0 {
+            return;
+        }
+        let nwords = unsafe { object_size(object_start.cast()) };
+        unsafe { maybe_adjust_large_object(object_start, page, nwords) };
+        let last_page = unsafe {
+            crate::gc_common::find_page_index(object_start.add(nwords as usize - 1).cast())
+        };
+        let mut p = page;
+        while p <= last_page {
+            unsafe { *gc_page_pins.add(p as usize) = PAGE_PINNED };
+            p += 1;
+        }
+        return;
+    }
+
+    let table = core::ptr::addr_of_mut!(pinned_objects);
+    if unsafe { crate::hopscotch::hopscotch_containsp(table, object) } != 0 {
+        return;
+    }
+    unsafe { crate::hopscotch::hopscotch_insert(table, object, 1) };
+
+    let pin_stride = GENCGC_PAGE_BYTES as Lispobj / 8;
+    let mut addr_lowpart = object & (GENCGC_PAGE_BYTES as Lispobj - 1);
+    unsafe {
+        *gc_page_pins.add(page as usize) |= (1u8) << (addr_lowpart / pin_stride);
+    }
+
+    let maybe_code = native_pointer(object).cast::<Lispobj>();
+    let debug_info = unsafe {
+        maybe_code
+            .cast::<u8>()
+            .add(OFFSET_CODE__DEBUG_INFO)
+            .cast::<Lispobj>()
+            .read_unaligned()
+    };
+    if unsafe { widetag_of(maybe_code.cast()) } == CODE_HEADER_WIDETAG && debug_info != 0 {
+        let nfuns = unsafe { crate::gc_common::code_n_funs(maybe_code) };
+        let insts = unsafe { crate::gc_common::code_text_start(maybe_code) };
+        let fun_table = unsafe { crate::gc_common::code_fun_table(maybe_code) };
+        let mut i = 0;
+        while i < nfuns {
+            let offset = unsafe { *fun_table.sub(1 + i as usize) };
+            let fun = unsafe { insts.add(offset as usize) };
+            let tagged_fun = make_lispobj(fun, FUN_POINTER_LOWTAG);
+            unsafe { crate::hopscotch::hopscotch_insert(table, tagged_fun, 1) };
+            let fun_page = crate::gc_common::find_page_index(fun.cast());
+            addr_lowpart = tagged_fun & (GENCGC_PAGE_BYTES as Lispobj - 1);
+            unsafe {
+                *gc_page_pins.add(fun_page as usize) |= (1u8) << (addr_lowpart / pin_stride);
+            }
+            i += 1;
+        }
     }
 }
 
