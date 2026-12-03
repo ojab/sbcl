@@ -193,6 +193,7 @@ pub fn native_pointer(obj: Lispobj) -> *const u8 {
 ///
 /// PTR must point at an object header.
 pub unsafe fn forwarding_pointer_p(ptr: *const u8) -> bool {
+    debug_assert!(!ptr.is_null(), "object must be non-null");
     // SAFETY: per the contract.  On 64-bit little-endian targets only the
     // first byte is examined: the upper bytes may hold the original size.
     unsafe { *ptr == 1 }
@@ -220,6 +221,7 @@ pub unsafe fn forwarding_pointer_value(ptr: *const u8) -> Lispobj {
 /// PTR must point at an object header that is writable, and NEW must be
 /// the tagged address of its copy.
 pub unsafe fn set_forwarding_pointer(ptr: *mut u8, new: Lispobj) {
+    debug_assert!(!ptr.is_null(), "object must be non-null");
     debug_assert!(is_lisp_pointer(new), "the copy must be tagged");
     // SAFETY: per the contract.
     unsafe {
@@ -336,6 +338,7 @@ pub fn layout_object(tagged: Lispobj) -> *const u8 {
 /// LAYOUT must point at a struct layout.
 #[inline]
 pub unsafe fn layout_depth2_id(layout: *const u8) -> i32 {
+    debug_assert!(!layout.is_null(), "layout must be non-null");
     // SAFETY: the caller passes a layout.
     unsafe { *layout.add(crate::offsets::OFFSET_LAYOUT__UW_ID_WORD0).cast::<i32>() }
 }
@@ -349,6 +352,7 @@ pub unsafe fn layout_depth2_id(layout: *const u8) -> i32 {
 /// OBJ must point at an instance header.
 #[inline]
 pub unsafe fn instance_layout(obj: *const u8) -> Lispobj {
+    debug_assert!(!obj.is_null(), "instance must be non-null");
     // SAFETY: per the contract.
     unsafe { *obj.add(4).cast::<u32>() as Lispobj }
 }
@@ -480,9 +484,9 @@ pub unsafe fn widetag_of(obj: *const u8) -> u32 {
 ///
 /// OBJ must point at a real Lisp object header.
 pub unsafe fn object_words(obj: *mut usize) -> isize {
+    debug_assert!(!obj.is_null(), "object must be non-null");
     // SAFETY: per the contract.
     let widetag = unsafe { widetag_of(obj as *const u8) } as usize;
-    debug_assert!(!obj.is_null(), "object must be non-null");
     // SAFETY: as above; the widetag indexes the table.
     match unsafe { sizetab[widetag] } {
         // SAFETY: per the contract, the sizer applies to OBJ.
@@ -502,6 +506,7 @@ pub unsafe fn object_words(obj: *mut usize) -> isize {
 ///
 /// OBJ must point into a heap range of the kind the caller is walking.
 pub unsafe fn object_size(obj: *mut usize) -> isize {
+    debug_assert!(!obj.is_null(), "object must be non-null");
     // SAFETY: per the contract.
     let widetag = unsafe { widetag_of(obj as *const u8) } as usize;
     // SAFETY: as above; the widetag indexes the table.

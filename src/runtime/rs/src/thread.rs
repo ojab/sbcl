@@ -133,6 +133,8 @@ const _: () = assert!(core::mem::size_of::<InitThreadData>() == 128);
 ///
 /// BASE + OFFSET must be readable as a word.
 unsafe fn field(base: *const c_void, offset: usize) -> Lispobj {
+    debug_assert!(!base.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (base as *const u8).add(offset).cast::<Lispobj>().read_unaligned() }
 }
@@ -143,6 +145,8 @@ unsafe fn field(base: *const c_void, offset: usize) -> Lispobj {
 ///
 /// BASE + OFFSET must be writable as a word.
 unsafe fn set_field(base: *mut c_void, offset: usize, value: Lispobj) {
+    debug_assert!(!base.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (base as *mut u8).add(offset).cast::<Lispobj>().write_unaligned(value) }
 }
@@ -168,6 +172,8 @@ fn instance(obj: Lispobj) -> *mut c_void {
 ///
 /// THREAD must be the current thread, in a state where its instance exists.
 unsafe fn lisp_thread_instance(thread: *mut c_void) -> *mut c_void {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { instance(field(thread, OFFSET_THREAD__LISP_THREAD)) }
 }
@@ -178,6 +184,8 @@ unsafe fn lisp_thread_instance(thread: *mut c_void) -> *mut c_void {
 ///
 /// TH must be a live thread, and all_threads_lock held.
 unsafe fn link_thread(th: *mut c_void) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let all = crate::globals::all_threads;
@@ -196,6 +204,8 @@ unsafe fn link_thread(th: *mut c_void) {
 ///
 /// TH must be on the list, and all_threads_lock held.
 unsafe fn unlink_thread(th: *mut c_void) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let prev = field(th, OFFSET_THREAD__PREV) as *mut c_void;
@@ -277,6 +287,9 @@ pub extern "C" fn asan_lisp_thread_cleanup() {
 ///
 /// REGION must be a thread's alloc region.
 unsafe fn gc_general_alloc(region: *mut c_void, nbytes: isize, page_type: c_int) -> *mut c_void {
+    debug_assert!(!region.is_null(), "allocation region must be non-null");
+    debug_assert!(nbytes >= 0, "allocation size must be non-negative");
+
     // SAFETY: per the contract.
     unsafe {
         let free = field(region, OFFSET_ALLOC_REGION__FREE_POINTER) as *mut c_void;
@@ -298,6 +311,8 @@ unsafe fn gc_general_alloc(region: *mut c_void, nbytes: isize, page_type: c_int)
 ///
 /// THREAD must be a live thread whose alloc region is usable.
 unsafe fn cons_lisp_thread(thread: *mut c_void) -> Lispobj {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let region = (thread as *mut u8).add(OFFSET_THREAD__MIXED_TLAB).cast::<c_void>();
@@ -345,6 +360,8 @@ unsafe fn cons_lisp_thread(thread: *mut c_void) -> Lispobj {
 ///
 /// THREAD must be a newly allocated thread.
 unsafe fn os_thread_init(thread: *mut c_void) -> c_int {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if arch_os_thread_init(thread) == 0 {
@@ -424,6 +441,8 @@ pub unsafe extern "C" fn sb_posix_after_fork() {
 ///
 /// TH must be a newly allocated thread; SCRIBBLE may be null.
 unsafe fn init_new_thread(th: *mut c_void, _scribble: *mut InitThreadData) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         sb_assign_current_thread(th);
@@ -444,6 +463,8 @@ unsafe fn init_new_thread(th: *mut c_void, _scribble: *mut InitThreadData) {
 ///
 /// TH must be the current thread, and its Lisp side finished.
 unsafe fn unregister_thread(th: *mut c_void, _scribble: *mut InitThreadData) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         block_blockable_signals(core::ptr::null_mut());
@@ -585,6 +606,8 @@ unsafe fn get_recyclebin_item() -> *mut c_void {
 ///
 /// TH must be a retired thread whose memory can be reused.
 unsafe fn put_recyclebin_item(th: *mut c_void) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let rc = libc::pthread_mutex_lock(core::ptr::addr_of_mut!(RECYCLEBIN_LOCK));
@@ -626,6 +649,8 @@ pub unsafe extern "C" fn empty_thread_recyclebin() {
 ///
 /// SCRIBBLE must be writable; the caller must be on the foreign thread.
 unsafe fn attach_os_thread(scribble: *mut InitThreadData) {
+    debug_assert!(!scribble.is_null(), "thread data must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         block_deferrable_signals(core::ptr::addr_of_mut!((*scribble).oldset));
@@ -656,6 +681,8 @@ unsafe fn attach_os_thread(scribble: *mut InitThreadData) {
 ///
 /// SCRIBBLE must be the one attach_os_thread filled in.
 unsafe fn detach_os_thread(scribble: *mut InitThreadData) {
+    debug_assert!(!scribble.is_null(), "thread data must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let th = sb_current_thread();
@@ -721,6 +748,8 @@ extern "C" fn pthread_trampoline(arg: *mut c_void) -> *mut c_void {
 /// LISPTHREAD must be a thread instance and ARG its struct thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn create_lisp_thread(lispthread: Lispobj, arg: *mut c_void) -> c_int {
+    debug_assert_ne!(lispthread, 0, "thread instance must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let instance = instance(lispthread);

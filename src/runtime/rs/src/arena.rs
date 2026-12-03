@@ -116,6 +116,8 @@ fn arena_of(tagged: Lispobj) -> *mut c_void {
 ///
 /// A + OFFSET must be readable.
 unsafe fn arena_word(a: *const c_void, offset: usize) -> Lispobj {
+    debug_assert!(!a.is_null(), "arena must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (a as *const u8).add(offset).cast::<Lispobj>().read_unaligned() }
 }
@@ -126,12 +128,16 @@ unsafe fn arena_word(a: *const c_void, offset: usize) -> Lispobj {
 ///
 /// A + OFFSET must be writable.
 unsafe fn set_arena_word(a: *mut c_void, offset: usize, value: Lispobj) {
+    debug_assert!(!a.is_null(), "arena must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (a as *mut u8).add(offset).cast::<Lispobj>().write_unaligned(value) }
 }
 
 /// `arena_mutex`.
 unsafe fn arena_mutex(a: *mut c_void) -> *mut AtomicI32 {
+    debug_assert!(!a.is_null(), "arena must be non-null");
+
     // SAFETY: the mutex follows the arena struct, aligned to 16.
     unsafe { (a as *mut u8).add(ALIGN_UP_SIZEOF_ARENA).cast() }
 }
@@ -165,6 +171,8 @@ unsafe fn cmpxchg(l: *mut AtomicI32, old: c_int, new: c_int) -> c_int {
 ///
 /// The arena lock must be initialized.
 unsafe fn acquire_lock(a: *mut c_void) {
+    debug_assert!(!a.is_null(), "arena must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let l = arena_mutex(a);
@@ -190,6 +198,8 @@ unsafe fn acquire_lock(a: *mut c_void) {
 /// The arena lock must be initialized, and this must be called in
 /// pseudo-atomic.
 unsafe fn acquire_lock_allowing_gc(a: *mut c_void) {
+    debug_assert!(!a.is_null(), "arena must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let l = arena_mutex(a);
@@ -214,6 +224,8 @@ unsafe fn acquire_lock_allowing_gc(a: *mut c_void) {
 ///
 /// The arena lock must be held.
 unsafe fn release_lock(a: *mut c_void) {
+    debug_assert!(!a.is_null(), "arena must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let l = arena_mutex(a);
@@ -244,6 +256,8 @@ unsafe fn gc_set_region_empty(region: *mut c_void) {
 ///
 /// TH + OFFSET must be readable.
 unsafe fn field(th: *const c_void, offset: usize) -> Lispobj {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (th as *const u8).add(offset).cast::<Lispobj>().read_unaligned() }
 }
@@ -254,6 +268,8 @@ unsafe fn field(th: *const c_void, offset: usize) -> Lispobj {
 ///
 /// TH + OFFSET must be writable.
 unsafe fn set_field(th: *mut c_void, offset: usize, value: Lispobj) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (th as *mut u8).add(offset).cast::<Lispobj>().write_unaligned(value) }
 }
@@ -264,6 +280,8 @@ unsafe fn set_field(th: *mut c_void, offset: usize, value: Lispobj) {
 ///
 /// TH must be a live thread.
 unsafe fn extra_data(th: *mut c_void) -> *mut u8 {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (th as *mut u8).add(crate::globals::dynamic_values_bytes as usize) }
 }
@@ -290,6 +308,8 @@ unsafe fn each_thread(mut f: impl FnMut(*mut c_void)) {
 ///
 /// TH must be a live thread.
 unsafe fn read_tls(th: *const c_void, index: usize) -> Lispobj {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (th as *const u8).add(index).cast::<Lispobj>().read() }
 }
@@ -300,6 +320,9 @@ unsafe fn read_tls(th: *const c_void, index: usize) -> Lispobj {
 ///
 /// TH must be a live thread and N in range.
 unsafe fn nth_interrupt_context(th: *const c_void, n: c_int) -> *mut c_void {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+    debug_assert!(n >= 0, "context index must be non-negative");
+
     // SAFETY: per the contract.
     unsafe {
         let base = (th as *const u8)
@@ -353,6 +376,8 @@ unsafe fn find_page_index(addr: usize) -> c_int {
 ///
 /// BLK's markbits must be allocated.
 unsafe fn memblk_set_markbit(blk: *mut ArenaMemblk, obj: *mut Lispobj) {
+    debug_assert!(!blk.is_null() && !obj.is_null(), "block and object must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let offset = dword_index(obj as usize, (*blk).allocator_base);
@@ -366,6 +391,8 @@ unsafe fn memblk_set_markbit(blk: *mut ArenaMemblk, obj: *mut Lispobj) {
 ///
 /// BLK's markbits must be allocated.
 unsafe fn memblk_get_markbit(blk: *mut ArenaMemblk, obj: *mut Lispobj) -> bool {
+    debug_assert!(!blk.is_null() && !obj.is_null(), "block and object must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let offset = dword_index(obj as usize, (*blk).allocator_base);
@@ -384,6 +411,8 @@ fn dword_index(ptr: usize, base: *mut u8) -> usize {
 ///
 /// BLK must be a memblk.
 unsafe fn compute_bitmap_bytes(blk: *const ArenaMemblk) -> usize {
+    debug_assert!(!blk.is_null(), "block must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let nbytes = (*blk).limit as usize - (*blk).allocator_base as usize;
@@ -528,6 +557,8 @@ pub unsafe extern "C" fn sbcl_delete_arena(arena_taggedptr: Lispobj) {
 ///
 /// R must be an alloc_region.
 unsafe fn close_heap_region(r: *mut c_void, page_type: c_int) -> c_int {
+    debug_assert!(!r.is_null(), "region must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if field(r, OFFSET_ALLOC_REGION__START_ADDR) != 0 {
@@ -1005,6 +1036,9 @@ unsafe fn valid_arena_obj_ptr_p(ptr: Lispobj) -> bool {
 ///
 /// [START, END) is a thread's control stack.
 unsafe fn scan_thread_control_stack(start: *mut Lispobj, end: *mut Lispobj, lispthread: Lispobj) {
+    debug_assert!(!start.is_null() && !end.is_null(), "stack range must be non-null");
+    debug_assert!(start as usize <= end as usize, "stack range must be ordered");
+
     // SAFETY: per the contract.
     unsafe {
         let mut where_ = start;
@@ -1032,6 +1066,9 @@ unsafe fn scan_thread_control_stack(start: *mut Lispobj, end: *mut Lispobj, lisp
 ///
 /// [START, END) is a word range in a live thread.
 unsafe fn scan_thread_words(start: *mut Lispobj, end: *mut Lispobj) {
+    debug_assert!(!start.is_null() && !end.is_null(), "word range must be non-null");
+    debug_assert!(start as usize <= end as usize, "word range must be ordered");
+
     // SAFETY: per the contract.
     unsafe {
         gc_assert(

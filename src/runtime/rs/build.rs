@@ -155,8 +155,14 @@ fn emit_gc_tables() {
          type TransFn = Option<unsafe extern \"C\" fn(Lispobj) -> Lispobj>;\n",
     );
     let emit = |out: &mut String, name: &str, ty: &str, text: &str, marker: &str, len: usize| {
+        let linkage = if name == "sizetab" {
+            // The unit-test stubs provide a fake sizetab under cfg(test).
+            "#[cfg_attr(not(test), unsafe(no_mangle))]"
+        } else {
+            "#[unsafe(no_mangle)]"
+        };
         out.push_str(&format!(
-            "#[unsafe(no_mangle)]\n#[allow(non_upper_case_globals, dead_code)]\npub static {name}: [{ty}; {len}] = [\n"
+            "{linkage}\n#[allow(non_upper_case_globals, dead_code)]\npub static {name}: [{ty}; {len}] = [\n"
         ));
         for entry in gc_table_entries(text, marker, len) {
             let val = match entry.as_str() {

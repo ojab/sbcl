@@ -937,6 +937,9 @@ pub unsafe extern "C" fn finalizer_thread_stop() {
 /// `scav1`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav1(addr: *mut Lispobj, object: Lispobj) {
+    debug_assert!(!addr.is_null(), "scavenge slot must be non-null");
+    debug_assert!(is_lisp_pointer(object), "scav1 object must be tagged");
+
     // SAFETY: ADDR points at a slot containing OBJECT.
     unsafe {
         let page = find_page_index(object as *mut c_void);
@@ -959,6 +962,11 @@ pub unsafe extern "C" fn scav1(addr: *mut Lispobj, object: Lispobj) {
 /// `scavenge`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scavenge(start: *mut Lispobj, n_words: isize) -> isize {
+    debug_assert!(
+        n_words <= 0 || !start.is_null(),
+        "a non-empty range must be non-null"
+    );
+
     // SAFETY: [START, START+NWORDS) is a boxed heap region.
     unsafe {
         let mut i = 0;
@@ -976,6 +984,8 @@ pub unsafe extern "C" fn scavenge(start: *mut Lispobj, n_words: isize) -> isize 
 /// `gc_scav_pair`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_scav_pair(where_: *mut Lispobj) {
+    debug_assert!(!where_.is_null(), "cons must be non-null");
+
     // SAFETY: WHERE points at a cons cell.
     unsafe {
         let key = *where_;
@@ -1045,6 +1055,9 @@ unsafe fn trans_list(object: Lispobj) -> Lispobj {
 /// `scav_list_pointer`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_list_pointer(where_: *mut Lispobj, object: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "list slot must be non-null");
+    debug_assert!(is_lisp_pointer(object), "list object must be tagged");
+
     // SAFETY: OBJECT is a list pointer in from-space.
     unsafe {
         let copy = trans_list(object);
@@ -1056,6 +1069,9 @@ pub unsafe extern "C" fn scav_list_pointer(where_: *mut Lispobj, object: Lispobj
 /// `heap_scavenge`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn heap_scavenge(start: *mut Lispobj, end: *mut Lispobj) {
+    debug_assert!(!start.is_null() && !end.is_null(), "range must be non-null");
+    debug_assert!(start as usize <= end as usize, "range must be ordered");
+
     // SAFETY: [START, END) is a heap region that may contain object headers.
     unsafe {
         let mut object_ptr = start;
@@ -1084,6 +1100,9 @@ pub unsafe extern "C" fn bindingstack_vals_visit(
     end: *mut Lispobj,
     fun: Option<unsafe extern "C" fn(Lispobj)>,
 ) {
+    debug_assert!(!where_.is_null() && !end.is_null(), "binding stack must be non-null");
+    debug_assert!(where_ as usize <= end as usize, "binding stack must be ordered");
+
     // SAFETY: [WHERE, END) is the binding stack.
     unsafe {
         let mut binding = where_ as *mut u8;
@@ -1109,6 +1128,8 @@ pub unsafe extern "C" fn descriptors_scavenge(
     generation: c_char,
     mut dirty: c_int,
 ) -> c_int {
+    debug_assert!(!start.is_null(), "descriptor range must be non-null");
+
     // SAFETY: [START, END) is a boxed root range.
     unsafe {
         let mut where_ = start;
@@ -1229,21 +1250,29 @@ unsafe fn copy_large_or_unboxed(object: Lispobj, nwords: usize, region: c_int, p
 /// `scav_boxed` / `size_boxed`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_boxed(where_: *mut Lispobj, header: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is a boxed object.
     unsafe { 1 + scavenge(where_.add(1), boxed_nwords(header) as isize) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn size_boxed(where_: *mut Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is a boxed object header.
     unsafe { 1 + boxed_nwords(*where_) as isize }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_short_boxed(where_: *mut Lispobj, header: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is a short boxed object.
     unsafe { 1 + scavenge(where_.add(1), short_boxed_nwords(header) as isize) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn size_short_boxed(where_: *mut Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is a short boxed object header.
     unsafe { 1 + short_boxed_nwords(*where_) as isize }
 }
@@ -1301,6 +1330,8 @@ pub unsafe extern "C" fn scav_immediate(where_: *mut Lispobj, _object: Lispobj) 
 /// Array header scav/trans/size.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_array(where_: *mut Lispobj, header: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is an array header.
     unsafe {
         let data = where_.add(OFFSET_ARRAY__DATA / N_WORD_BYTES);
@@ -1322,6 +1353,8 @@ pub unsafe extern "C" fn trans_array(object: Lispobj) -> Lispobj {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn size_array(where_: *mut Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is an array header.
     unsafe { array_header_nwords(*where_) as isize }
 }
@@ -1333,6 +1366,8 @@ pub unsafe extern "C" fn scav_bignum(_where: *mut Lispobj, header: Lispobj) -> i
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn size_bignum(where_: *mut Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is a bignum header.
     unsafe { bignum_nwords(*where_) as isize }
 }
@@ -1352,6 +1387,8 @@ pub unsafe extern "C" fn scav_unboxed(_where: *mut Lispobj, object: Lispobj) -> 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn size_unboxed(where_: *mut Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is an unboxed object header.
     unsafe { unboxed_nwords(*where_) as isize }
 }
@@ -1401,6 +1438,8 @@ pub unsafe extern "C" fn trans_vector_t(object: Lispobj) -> Lispobj {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn size_vector_t(where_: *mut Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     align_up(vector_length(where_) + 2, 2) as isize
 }
 
@@ -1471,6 +1510,8 @@ unsafe fn add_to_weak_pointer_chain(wp: *mut Lispobj) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_weakptr(where_: *mut Lispobj, _object: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is a weak pointer or weak vector header.
     unsafe {
         if weak_pointer_vector_p(where_) {
@@ -1513,6 +1554,8 @@ pub unsafe extern "C" fn trans_weakptr(object: Lispobj) -> Lispobj {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn size_weakptr(where_: *mut Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is a weak pointer header.
     unsafe {
         if weak_pointer_vector_p(where_) {
@@ -1544,6 +1587,8 @@ unsafe fn lockfree_list_node_layout_p(layout: *const u8) -> bool {
 /// `scav_closure`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_closure(where_: *mut Lispobj, header: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is a closure header.
     unsafe {
         let fun_slot = where_.add(OFFSET_CLOSURE__FUN / N_WORD_BYTES);
@@ -1569,6 +1614,8 @@ pub unsafe extern "C" fn scav_closure(where_: *mut Lispobj, header: Lispobj) -> 
 /// `scav_instance` / `size_instance`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_instance(where_: *mut Lispobj, header: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is an instance header.
     unsafe {
         let mut nslots = instance_length(header) as isize;
@@ -1666,6 +1713,8 @@ pub unsafe extern "C" fn scav_instance(where_: *mut Lispobj, header: Lispobj) ->
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn size_instance(where_: *mut Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is an instance header.
     unsafe { 1 + (instance_length(*where_) as isize | 1) }
 }
@@ -1673,6 +1722,8 @@ pub unsafe extern "C" fn size_instance(where_: *mut Lispobj) -> isize {
 /// `scav_funinstance`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_funinstance(where_: *mut Lispobj, header: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is a funcallable-instance header.
     unsafe {
         let nslots = funinstance_length(header);
@@ -1697,6 +1748,8 @@ pub unsafe extern "C" fn scav_funinstance(where_: *mut Lispobj, header: Lispobj)
 /// `scav_symbol` / `trans_symbol` / `size_symbol`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_symbol(where_: *mut Lispobj, _header: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is a symbol header.
     unsafe {
         scavenge(where_.add(2), 3);
@@ -1727,6 +1780,8 @@ pub unsafe extern "C" fn size_symbol(_where: *mut Lispobj) -> isize {
 /// `scav_fdefn` / `trans_fdefn` / `size_fdefn`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_fdefn(where_: *mut Lispobj, _object: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+
     // SAFETY: WHERE is an fdefn header.
     unsafe {
         scavenge(where_.add(2), 2);
@@ -1780,6 +1835,8 @@ unsafe fn scan_nonweak_kv_vector(
     kv_vector: *mut Lispobj,
     scav_entry: unsafe extern "C" fn(*mut Lispobj),
 ) {
+    debug_assert!(!kv_vector.is_null(), "kv vector must be non-null");
+
     // SAFETY: KV_VECTOR is a live hashing vector.
     unsafe {
         let data = kv_vector.add(2);
@@ -1840,6 +1897,8 @@ unsafe fn scan_nonweak_kv_vector(
 /// `scav_vector_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_vector_t(where_: *mut Lispobj, header: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "vector must be non-null");
+
     // SAFETY: WHERE is a hashing/simple vector header.
     unsafe {
         let length = vector_length(where_);
@@ -1906,6 +1965,8 @@ pub unsafe extern "C" fn scav_vector_t(where_: *mut Lispobj, header: Lispobj) ->
 
 
 unsafe fn trans_code(code: *mut Lispobj) -> *mut Lispobj {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: CODE is a code header or an already-forwarded code object.
     unsafe {
         if forwarding_pointer_p(code as *const u8) {
@@ -1973,6 +2034,9 @@ unsafe fn trans_code(code: *mut Lispobj) -> *mut Lispobj {
 /// `scav_fun_pointer`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_fun_pointer(where_: *mut Lispobj, object: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "function slot must be non-null");
+    debug_assert!(is_lisp_pointer(object), "function object must be tagged");
+
     // SAFETY: OBJECT is a function pointer.
     unsafe {
         let fun = (object - FUN_POINTER_LOWTAG as Lispobj) as *mut Lispobj;
@@ -2020,6 +2084,8 @@ pub unsafe extern "C" fn scav_fun_pointer(where_: *mut Lispobj, object: Lispobj)
 /// `trans_code_blob`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn trans_code_blob(object: Lispobj) -> Lispobj {
+    debug_assert!(is_lisp_pointer(object), "code object must be tagged");
+
     // SAFETY: OBJECT is an unforwarded code-blob pointer.
     unsafe {
         let code = trans_code(native_pointer(object) as *mut Lispobj);
@@ -2030,6 +2096,8 @@ pub unsafe extern "C" fn trans_code_blob(object: Lispobj) -> Lispobj {
 /// `size_code_blob`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn size_code_blob(where_: *mut Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "code must be non-null");
+
     // SAFETY: WHERE is a code header.
     unsafe { code_total_nwords(where_) as isize }
 }
@@ -2048,6 +2116,8 @@ unsafe fn set_forwarding_pointer_resized(
 }
 
 unsafe fn copy_instance(object: Lispobj) -> Lispobj {
+    debug_assert!(is_lisp_pointer(object), "instance must be tagged");
+
     // SAFETY: OBJECT is an unforwarded instance pointer.
     unsafe {
         let instance = (object - INSTANCE_POINTER_LOWTAG as Lispobj) as *mut Lispobj;
@@ -2128,6 +2198,13 @@ unsafe fn copy_instance(object: Lispobj) -> Lispobj {
 /// `scav_instance_pointer`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_instance_pointer(where_: *mut Lispobj, object: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "instance slot must be non-null");
+    debug_assert_eq!(
+        object & LOWTAG_MASK as Lispobj,
+        INSTANCE_POINTER_LOWTAG as Lispobj,
+        "instance pointer lowtag"
+    );
+
     // SAFETY: OBJECT is an instance pointer.
     unsafe {
         let copy = copy_instance(object);
@@ -2217,6 +2294,8 @@ pub static mut weak_ht_alivep_funs:
 
 /// `fdefn_linkage_index`.
 unsafe fn fdefn_linkage_index(fdefn: *const Lispobj) -> c_int {
+    debug_assert!(!fdefn.is_null(), "fdefn must be non-null");
+
     // SAFETY: FDEFN points at an fdefn.
     unsafe {
         let bits = *fdefn.cast::<u8>().add(crate::offsets::OFFSET_FDEFN__BITS).cast::<Lispobj>();
@@ -2226,6 +2305,8 @@ unsafe fn fdefn_linkage_index(fdefn: *const Lispobj) -> c_int {
 
 /// `symbol_linkage_index`.
 unsafe fn symbol_linkage_index(symbol: *const Lispobj) -> c_int {
+    debug_assert!(!symbol.is_null(), "symbol must be non-null");
+
     // SAFETY: SYMBOL points at a symbol.
     unsafe {
         if symbol as usize
@@ -2264,6 +2345,8 @@ unsafe fn scav_linkage_cell(index: c_int) {
 /// `scav_code_linkage_cells`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav_code_linkage_cells(code: *mut Lispobj) {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: CODE points at a code object header.
     unsafe {
         let smallvec_elts = (crate::genesis::GENCGC_PAGE_BYTES as usize
@@ -2320,6 +2403,8 @@ pub unsafe extern "C" fn scav_code_linkage_cells(code: *mut Lispobj) {
 /// `decode_fdefn_rawfun`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn decode_fdefn_rawfun(fdefn: *mut Lispobj) -> Lispobj {
+    debug_assert!(!fdefn.is_null(), "fdefn must be non-null");
+
     // SAFETY: FDEFN points at an fdefn.
     unsafe {
         let index = fdefn_linkage_index(fdefn);
@@ -2340,6 +2425,8 @@ unsafe extern "C" {
 /// low half of the first word.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_set_instance_layout(where_: *mut Lispobj, layout: Lispobj) {
+    debug_assert!(!where_.is_null(), "instance must be non-null");
+
     // SAFETY: WHERE points at an instance header.
     unsafe { *where_.cast::<u8>().add(4).cast::<u32>() = layout as u32 }
 }
@@ -2347,6 +2434,8 @@ pub unsafe extern "C" fn sb_set_instance_layout(where_: *mut Lispobj, layout: Li
 /// `sb_code_text_size`: the unboxed byte count of a code object.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sb_code_text_size(code: *mut Lispobj) -> c_int {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: CODE points at a code object.
     unsafe { crate::print::code_text_size(code) as c_int }
 }
@@ -2458,6 +2547,9 @@ unsafe fn cardseq_any_marked(card: usize) -> bool {
 /// `page_card_mark_string`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn page_card_mark_string(page: usize, result: *mut c_char) -> *mut c_char {
+    debug_assert!(page < unsafe { page_table_pages as usize }, "page index out of range");
+    debug_assert!(!result.is_null(), "result buffer must be non-null");
+
     // SAFETY: RESULT has room for CARDS_PER_PAGE+1 bytes.
     unsafe {
         let card = page_to_card_index(page);
@@ -2557,6 +2649,8 @@ unsafe fn hexdump_control_stacks(approximate_stackptr: *mut c_void, stream: *mut
 }
 
 unsafe fn page_words_used(page: usize) -> usize {
+    debug_assert!(page < unsafe { page_table_pages as usize + 2 }, "page index out of range");
+
     // SAFETY: PAGE is a page index.
     unsafe {
         (page_table
@@ -2596,6 +2690,8 @@ pub unsafe extern "C" fn hexdump_spaces(
     reason: *const c_char,
     pathname: *const c_char,
 ) {
+    debug_assert!(!reason.is_null() && !pathname.is_null(), "hexdump strings must be non-null");
+
     // SAFETY: PATHNAME is a valid C path.
     unsafe {
         let f = libc::fopen(pathname, c"w".as_ptr());
@@ -2815,6 +2911,9 @@ pub unsafe extern "C" fn thread_accrue_stw_time(
     begin_real: *mut libc::timespec,
     begin_cpu: *mut libc::timespec,
 ) {
+    debug_assert!(!opaque_thread.is_null(), "thread must be non-null");
+    debug_assert!(!begin_real.is_null(), "real-time start must be non-null");
+
     // SAFETY: OPAQUE_THREAD is a live struct thread; the instance is pinned
     // while the world is stopped.
     unsafe {
@@ -2876,6 +2975,8 @@ pub unsafe extern "C" fn gc_common_init() {
 /// `primitive_object_size`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn primitive_object_size(ptr: Lispobj) -> usize {
+    debug_assert!(is_lisp_pointer(ptr), "object must be tagged");
+
     // SAFETY: PTR is a valid tagged object pointer.
     unsafe { object_size(native_pointer(ptr) as *mut usize) as usize * N_WORD_BYTES }
 }
@@ -2883,6 +2984,8 @@ pub unsafe extern "C" fn primitive_object_size(ptr: Lispobj) -> usize {
 /// `vm_thread_name`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vm_thread_name(th: *mut c_void) -> *mut c_char {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: TH is a live thread or null; strings are in static space.
     unsafe {
         if th.is_null() {

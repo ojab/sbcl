@@ -220,6 +220,8 @@ fn make_fixnum(n: isize) -> Lispobj {
 }
 
 unsafe fn word(ptr: *const c_void, offset: usize) -> Lispobj {
+    debug_assert!(!ptr.is_null(), "word pointer must be non-null");
+
     // SAFETY: the caller guarantees the slot.
     unsafe { (ptr as *const u8).add(offset).cast::<Lispobj>().read_unaligned() }
 }
@@ -234,6 +236,8 @@ fn other_immediate_lowtag_p(value: Lispobj) -> bool {
 }
 
 unsafe fn compute_lispobj(base: *const Lispobj) -> Lispobj {
+    debug_assert!(!base.is_null(), "object must be non-null");
+
     // SAFETY: BASE points at a header.
     unsafe {
         base as Lispobj
@@ -251,30 +255,40 @@ fn fixnum_value(value: Lispobj) -> isize {
 
 /// `code_total_nwords`.
 unsafe fn code_total_nwords(code: *const Lispobj) -> usize {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: CODE points at a code header.
     unsafe { *code >> 32 }
 }
 
 /// `code_boxed_len`.
 unsafe fn code_boxed_len(code: *const Lispobj) -> usize {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: CODE points at a code header.
     unsafe { (word(code.cast(), OFFSET_CODE__BOXED_SIZE) & 0xFFFF_FFFF) as usize }
 }
 
 /// `code_header_words`.
 unsafe fn code_header_words(code: *const Lispobj) -> usize {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: as above.
     unsafe { code_boxed_len(code) >> WORD_SHIFT }
 }
 
 /// `code_text_start`.
 unsafe fn code_text_start(code: *const Lispobj) -> *mut u8 {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: as above.
     unsafe { (code as *mut u8).add(code_boxed_len(code)) }
 }
 
 /// `code_fun_table`.
 unsafe fn code_fun_table(code: *const Lispobj) -> *mut u32 {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: as above.
     unsafe {
         (code as *mut u8)
@@ -285,6 +299,8 @@ unsafe fn code_fun_table(code: *const Lispobj) -> *mut u32 {
 
 /// `code_jumptable_start`.
 unsafe fn code_jumptable_start(code: *const Lispobj) -> *mut Lispobj {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: as above.
     unsafe {
         if word(code.cast(), OFFSET_CODE__BOXED_SIZE) != 0 {
@@ -394,6 +410,8 @@ fn calc_max_used_text_page() -> c_int {
 
 /// `immobile_obj_gen_bits`.
 unsafe fn immobile_obj_gen_bits(obj: *const Lispobj) -> c_int {
+    debug_assert!(!obj.is_null(), "object must be non-null");
+
     // SAFETY: OBJ points at a header.
     unsafe { ((*obj >> 24) & 0x1f) as c_int }
 }
@@ -406,6 +424,8 @@ pub(crate) unsafe fn immobile_obj_generation(obj: *const Lispobj) -> c_int {
 
 /// `assign_generation`.
 unsafe fn assign_generation(obj: *mut Lispobj, generation: u8) {
+    debug_assert!(!obj.is_null(), "object must be non-null");
+
     // SAFETY: OBJ points at a header.
     unsafe {
         let bytes = obj as *mut u8;
@@ -415,6 +435,8 @@ unsafe fn assign_generation(obj: *mut Lispobj, generation: u8) {
 
 /// `assign_widetag` on a little-endian header word.
 unsafe fn assign_widetag(obj: *mut Lispobj, widetag: u8) {
+    debug_assert!(!obj.is_null(), "object must be non-null");
+
     // SAFETY: OBJ points at a header.
     unsafe { *(obj as *mut u8) = widetag };
 }
@@ -559,6 +581,8 @@ unsafe fn gc_worklist_dequeue(q: *mut UnboundedQueue) -> Lispobj {
 }
 
 unsafe fn set_visited(obj: *mut Lispobj) {
+    debug_assert!(!obj.is_null(), "object must be non-null");
+
     // SAFETY: OBJ points at a header.
     unsafe {
         let bytes = obj as *mut u8;
@@ -587,6 +611,10 @@ pub unsafe extern "C" fn tlsf_alloc_codeblob(
     requested_nwords: c_int,
     boxed: u32,
 ) -> *mut c_void {
+    debug_assert!(!tlsf.is_null(), "tlsf pool must be non-null");
+    debug_assert!(requested_nwords > 1, "code blob must hold a header");
+    debug_assert!((boxed as c_int) < requested_nwords, "boxed words exceed the blob");
+
     // SAFETY: the TLSF control and text space are initialized.
     unsafe {
         let size = ((requested_nwords - 1) as usize) << WORD_SHIFT;
@@ -619,6 +647,8 @@ pub unsafe extern "C" fn tlsf_alloc_codeblob(
 /// `tlsf_unalloc_codeblob`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tlsf_unalloc_codeblob(tlsf: *mut c_void, code: *mut Lispobj) {
+    debug_assert!(!tlsf.is_null() && !code.is_null(), "pool and code must be non-null");
+
     // SAFETY: CODE is a live TLSF code blob.
     unsafe {
         let nwords = code_total_nwords(code);
@@ -809,6 +839,8 @@ pub unsafe extern "C" fn alloc_immobile_fixedobj(
 /// `enliven_immobile_obj`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn enliven_immobile_obj(ptr: *mut Lispobj, rescan: c_int) {
+    debug_assert!(!ptr.is_null(), "object must be non-null");
+
     // SAFETY: PTR is an immobile object header.
     unsafe {
         let wt = widetag_of(ptr.cast());
@@ -2635,6 +2667,9 @@ pub unsafe extern "C" fn dump_immobile_fixedobjs(
     end: *mut Lispobj,
     f: *mut libc::FILE,
 ) {
+    debug_assert!(!where_.is_null() && !end.is_null() && !f.is_null(), "dump arguments must be non-null");
+    debug_assert!(where_ as usize <= end as usize, "dump range must be ordered");
+
     // SAFETY: the range is fixedobj space.
     unsafe {
         let mut prev_page_base = 0usize;
@@ -2669,6 +2704,9 @@ pub unsafe extern "C" fn dump_immobile_text(
     end: *mut Lispobj,
     f: *mut libc::FILE,
 ) {
+    debug_assert!(!where_.is_null() && !end.is_null() && !f.is_null(), "dump arguments must be non-null");
+    debug_assert!(where_ as usize <= end as usize, "dump range must be ordered");
+
     // SAFETY: the range is text space.
     unsafe {
         let mut prevpage = -1;
@@ -2704,6 +2742,9 @@ pub unsafe extern "C" fn expropriate_memory_from_tlsf(amount: usize) -> *mut c_v
 /// `layout_slot_set`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn layout_slot_set(layout: Lispobj, newval: Lispobj, slot: c_int) {
+    debug_assert_ne!(layout, 0, "layout must be non-null");
+    debug_assert!(slot >= 0, "slot index must be non-negative");
+
     // SAFETY: LAYOUT is a layout instance.
     unsafe {
         let i = layout - INSTANCE_POINTER_LOWTAG as Lispobj;
@@ -2721,6 +2762,9 @@ pub unsafe extern "C" fn layout_slot_cas(
     new: Lispobj,
     slot: c_int,
 ) -> Lispobj {
+    debug_assert_ne!(layout, 0, "layout must be non-null");
+    debug_assert!(slot >= 0, "slot index must be non-negative");
+
     // SAFETY: LAYOUT is a layout instance.
     unsafe {
         let i = layout - INSTANCE_POINTER_LOWTAG as Lispobj;

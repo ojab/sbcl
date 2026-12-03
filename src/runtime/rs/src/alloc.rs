@@ -82,6 +82,8 @@ pub struct CloseRegionArg {
 ///
 /// THREAD must be a live thread.
 unsafe fn extra_data(thread: *mut c_void) -> *mut u8 {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (thread as *mut u8).add(crate::globals::dynamic_values_bytes as usize) }
 }
@@ -92,6 +94,8 @@ unsafe fn extra_data(thread: *mut c_void) -> *mut u8 {
 ///
 /// THREAD + OFFSET must be readable.
 unsafe fn field(thread: *const c_void, offset: usize) -> Lispobj {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (thread as *const u8).add(offset).cast::<Lispobj>().read() }
 }
@@ -102,6 +106,8 @@ unsafe fn field(thread: *const c_void, offset: usize) -> Lispobj {
 ///
 /// THREAD + OFFSET must be writable.
 unsafe fn set_field(thread: *mut c_void, offset: usize, value: Lispobj) {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (thread as *mut u8).add(offset).cast::<Lispobj>().write(value) }
 }
@@ -112,6 +118,8 @@ unsafe fn set_field(thread: *mut c_void, offset: usize, value: Lispobj) {
 ///
 /// THREAD must be a live thread, INDEX a TLS byte offset.
 unsafe fn write_tls(thread: *mut c_void, index: usize, value: Lispobj) {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (thread as *mut u8).add(index).cast::<Lispobj>().write(value) }
 }
@@ -208,6 +216,8 @@ pub extern "C" fn allocate_hardwired_spaces(_hard_failp: bool) -> bool {
 /// `atomic_bump_static_space_free_ptr`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn atomic_bump_static_space_free_ptr(nbytes: c_int) -> *mut Lispobj {
+    debug_assert!(nbytes > 0, "bump size must be positive");
+
     // SAFETY: per the contract.
     unsafe {
         gc_assert(
@@ -286,6 +296,8 @@ pub static mut gc_logfile: *mut c_char = core::ptr::null_mut();
 ///
 /// LOCK must be an initialized mutex.
 unsafe fn mutex_acquire(lock: *mut libc::pthread_mutex_t) {
+    debug_assert!(!lock.is_null(), "mutex must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let rc = libc::pthread_mutex_lock(lock);
@@ -299,6 +311,8 @@ unsafe fn mutex_acquire(lock: *mut libc::pthread_mutex_t) {
 ///
 /// LOCK must be an initialized, held mutex.
 unsafe fn mutex_release(lock: *mut libc::pthread_mutex_t) {
+    debug_assert!(!lock.is_null(), "mutex must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let rc = libc::pthread_mutex_unlock(lock);
@@ -432,6 +446,9 @@ pub unsafe extern "C" fn sync_close_regions(
     a: *mut CloseRegionArg,
     count: c_int,
 ) {
+    debug_assert!(count >= 0, "count must be non-negative");
+    debug_assert!(count == 0 || !a.is_null(), "argument array must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let mut savedmask: libc::sigset_t = core::mem::zeroed();
@@ -485,6 +502,8 @@ pub unsafe extern "C" fn sync_close_regions(
 
 #[inline]
 unsafe fn close_region(th: *mut c_void, offset: usize, type_: c_int) -> CloseRegionArg {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     CloseRegionArg {
         r: unsafe { (th as *mut u8).add(offset).cast() },
         type_,
@@ -532,6 +551,8 @@ pub unsafe extern "C" fn close_code_region() {
 /// TH must be a live thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_close_thread_regions(th: *mut c_void, locking: c_int) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let mut argv = [
@@ -551,6 +572,8 @@ pub unsafe extern "C" fn gc_close_thread_regions(th: *mut c_void, locking: c_int
 /// Called from the allocation VOPs in Lisp.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alloc(nbytes: isize, sys: c_int) -> *mut Lispobj {
+    debug_assert!(nbytes >= 0, "allocation size must be non-negative");
+
     // SAFETY: per the contract.
     unsafe {
         let self_ = sb_current_thread();
@@ -571,6 +594,8 @@ pub unsafe extern "C" fn alloc(nbytes: isize, sys: c_int) -> *mut Lispobj {
 /// Called from the allocation VOPs in Lisp.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alloc_list(nbytes: isize, sys: c_int) -> *mut Lispobj {
+    debug_assert!(nbytes >= 0, "allocation size must be non-negative");
+
     // SAFETY: per the contract.
     unsafe {
         let self_ = sb_current_thread();
@@ -586,6 +611,9 @@ pub unsafe extern "C" fn alloc_list(nbytes: isize, sys: c_int) -> *mut Lispobj {
 /// `alloc_code_object`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alloc_code_object(total_words: c_uint, boxed: c_uint) -> Lispobj {
+    debug_assert!(total_words > 0, "code object must have a header");
+    debug_assert!(boxed <= total_words, "boxed words exceed the object");
+
     // SAFETY: per the contract.
     unsafe {
         let th = sb_current_thread();
@@ -617,6 +645,8 @@ pub unsafe extern "C" fn alloc_code_object(total_words: c_uint, boxed: c_uint) -
 /// `alloc_funinstance`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alloc_funinstance(nbytes: isize) -> Lispobj {
+    debug_assert!(nbytes > 0, "funinstance size must be positive");
+
     // SAFETY: per the contract.
     unsafe {
         let th = sb_current_thread();
@@ -638,6 +668,9 @@ unsafe fn prepare_list_allocation(
     sys: c_int,
     nbytes: isize,
 ) -> (*mut c_void, c_int) {
+    debug_assert!(!self_.is_null(), "thread must be non-null");
+    debug_assert!(nbytes >= 0, "list size must be non-negative");
+
     // SAFETY: per the contract.
     unsafe {
         let region = if sys != 0 {
@@ -670,6 +703,8 @@ unsafe fn prepare_list_allocation(
 /// Called from Lisp with a fixnum element count.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn make_list(nelts: isize, element: Lispobj, sys: c_int) -> Lispobj {
+    debug_assert!(nelts >= 0, "element count must be non-negative");
+
     // SAFETY: per the contract.
     unsafe {
         let self_ = sb_current_thread();
@@ -1221,6 +1256,8 @@ pub unsafe extern "C" fn alloc_thread_struct(
 /// THREAD must be a live thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn calc_altstack_end(thread: *mut c_void) -> *mut c_void {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         (thread as *mut u8)
@@ -1237,6 +1274,8 @@ pub unsafe extern "C" fn calc_altstack_end(thread: *mut c_void) -> *mut c_void {
 /// TH must be a thread struct allocated by alloc_thread_struct.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn free_thread_struct(th: *mut c_void) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let extra = extra_data(th);
@@ -1259,6 +1298,8 @@ pub unsafe extern "C" fn free_thread_struct(th: *mut c_void) {
 /// TH must be a live thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn on_altstack_p(th: *mut c_void, esp: *mut c_void) -> c_int {
+    debug_assert!(!th.is_null() && !esp.is_null(), "thread and stack pointer must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let start = (th as *mut u8).add(crate::globals::dynamic_values_bytes as usize);

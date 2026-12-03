@@ -154,6 +154,8 @@ pub static mut heap_trace_verbose: c_int = 0;
 ///
 /// TH must be a live thread.
 unsafe fn read_tls(th: *const c_void, index: usize) -> Lispobj {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (th as *const u8).add(index).cast::<Lispobj>().read() }
 }
@@ -164,6 +166,9 @@ unsafe fn read_tls(th: *const c_void, index: usize) -> Lispobj {
 ///
 /// TH must be a live thread and N in range.
 unsafe fn nth_interrupt_context(th: *const c_void, n: c_int) -> *mut c_void {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+    debug_assert!(n >= 0, "context index must be non-negative");
+
     // SAFETY: per the contract.
     unsafe {
         let base = (th as *const u8)
@@ -180,6 +185,8 @@ unsafe fn nth_interrupt_context(th: *const c_void, n: c_int) -> *mut c_void {
 ///
 /// P + OFFSET must be readable as a Lispobj.
 unsafe fn field(p: *const c_void, offset: usize) -> Lispobj {
+    debug_assert!(!p.is_null(), "struct pointer must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (p as *const u8).add(offset).cast::<Lispobj>().read_unaligned() }
 }
@@ -190,6 +197,8 @@ unsafe fn field(p: *const c_void, offset: usize) -> Lispobj {
 ///
 /// P + OFFSET must be writable as a Lispobj.
 unsafe fn set_field(p: *mut c_void, offset: usize, value: Lispobj) {
+    debug_assert!(!p.is_null(), "struct pointer must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (p as *mut u8).add(offset).cast::<Lispobj>().write_unaligned(value) }
 }
@@ -244,6 +253,8 @@ fn other_immediate_lowtag_p(header: Lispobj) -> bool {
 ///
 /// BASE must point at an object header.
 unsafe fn compute_lispobj(base: *const Lispobj) -> Lispobj {
+    debug_assert!(!base.is_null(), "object must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         base as Lispobj | (widetag_lowtag[(*base) & WIDETAG_MASK as Lispobj] as Lispobj
@@ -359,6 +370,8 @@ fn fun_taggedptr_from_self(self_: Lispobj) -> Lispobj {
 ///
 /// V must point at a vector.
 unsafe fn vector_len(v: *const c_void) -> isize {
+    debug_assert!(!v.is_null(), "vector must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (field(v, OFFSET_VECTOR__LENGTH_) as isize) >> N_FIXNUM_TAG_BITS }
 }
@@ -451,6 +464,8 @@ unsafe fn add_to_layer(
 ///
 /// SOURCE must point at an object.
 unsafe fn find_ref(source: *mut Lispobj, target: Lispobj) -> c_int {
+    debug_assert!(!source.is_null(), "source must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         macro_rules! check_ptr {
@@ -566,6 +581,8 @@ static mut cur_thread_stackptr_at_entry: usize = 0;
 ///
 /// TH must be a live thread.
 unsafe fn get_register_context(th: *mut c_void) -> *mut c_void {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if th != sb_current_thread()
@@ -583,6 +600,8 @@ unsafe fn get_register_context(th: *mut c_void) -> *mut c_void {
 ///
 /// TH must be a live thread.
 unsafe fn get_stackptr(th: *mut c_void) -> *mut Lispobj {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if th == sb_current_thread() {
@@ -1298,6 +1317,8 @@ unsafe fn note_ptr(ss: *mut ScanState, where_: *mut Lispobj, x: Lispobj, t: &mut
 ///
 /// WHERE points at an object and SS is live.
 unsafe fn scan_object(where_: *mut Lispobj, ss: *mut ScanState) -> isize {
+    debug_assert!(!where_.is_null() && !ss.is_null(), "object and state must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if (*ss).ignored_objects != 0 && ignorep(where_, (*ss).ignored_objects) {
@@ -1464,6 +1485,9 @@ unsafe extern "C" fn build_refs(
 
 /// `next_object`.
 fn next_object(previous: *mut Lispobj, size: usize, end: *mut Lispobj) -> *mut Lispobj {
+    debug_assert!(!previous.is_null() && !end.is_null(), "range must be non-null");
+    debug_assert!(previous as usize <= end as usize, "range must be ordered");
+
     // The C comparison is `previous + size >= end`, which also excludes a
     // final object that ends exactly at END.
     if (previous as usize) + size * N_WORD_BYTES >= end as usize {
@@ -1506,6 +1530,8 @@ unsafe fn show_tally(
 ///
 /// SS must be live.
 unsafe fn scan_spaces(ss: *mut ScanState) {
+    debug_assert!(!ss.is_null(), "scan state must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let old = ((*ss).n_objects, (*ss).n_scanned_words, (*ss).n_immediates, (*ss).n_pointers);
@@ -1728,6 +1754,8 @@ pub unsafe extern "C" fn gc_pathfind_aux(
     ignored_objects: Lispobj,
     criterion: c_int,
 ) -> c_int {
+    debug_assert!(!stackptr.is_null(), "stack pointer must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         cur_thread_stackptr_at_entry = stackptr as usize;
@@ -1924,6 +1952,8 @@ pub unsafe extern "C" fn gc_pathfind(
     ignored_objects: Lispobj,
     criterion: c_int,
 ) -> c_int {
+    debug_assert_ne!(ignored_objects, 0, "ignored-objects table must be non-null");
+
     // SAFETY: the caller guarantees the GC state; INPUT is a stack object.
     unsafe {
         gc_pathfind_aux(

@@ -73,6 +73,8 @@ unsafe extern "C" {
 ///
 /// BASE + OFFSET must be a readable lispobj.
 unsafe fn word(base: *const c_void, offset: usize) -> Lispobj {
+    debug_assert!(!base.is_null(), "object must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (base as *const u8).add(offset).cast::<Lispobj>().read_unaligned() }
 }
@@ -83,6 +85,8 @@ unsafe fn word(base: *const c_void, offset: usize) -> Lispobj {
 ///
 /// BASE + OFFSET must be within the object.
 unsafe fn word_addr(base: *const c_void, offset: usize) -> *const Lispobj {
+    debug_assert!(!base.is_null(), "object must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (base as *const u8).add(offset).cast::<Lispobj>() }
 }
@@ -94,6 +98,8 @@ unsafe fn word_addr(base: *const c_void, offset: usize) -> *const Lispobj {
 /// SLOT must be readable and, if it holds a pointer, that pointer must point
 /// into a managed space.
 unsafe fn barrier_load(slot: *const Lispobj) -> Lispobj {
+    debug_assert!(!slot.is_null(), "slot must be non-null");
+
     // SAFETY: per the contract.
     let value = unsafe { *slot };
     if is_lisp_pointer(value) {
@@ -110,6 +116,8 @@ unsafe fn barrier_load(slot: *const Lispobj) -> Lispobj {
 ///
 /// V must point at a vector.
 unsafe fn vector_len(v: *const c_void) -> isize {
+    debug_assert!(!v.is_null(), "vector must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (word(v, OFFSET_VECTOR__LENGTH_) as isize) >> crate::genesis::N_FIXNUM_TAG_BITS }
 }
@@ -120,6 +128,8 @@ unsafe fn vector_len(v: *const c_void) -> isize {
 ///
 /// V must point at a vector.
 unsafe fn vector_data(v: *const c_void) -> *const Lispobj {
+    debug_assert!(!v.is_null(), "vector must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (v as *const u8).add(OFFSET_VECTOR__DATA).cast() }
 }
@@ -140,6 +150,9 @@ fn string_widetag_p(widetag: u32) -> bool {
 ///
 /// V must point at a string and I must be less than its length.
 unsafe fn schar(v: *const c_void, i: isize) -> u32 {
+    debug_assert!(!v.is_null(), "string must be non-null");
+    debug_assert!(i >= 0, "string index must be non-negative");
+
     // SAFETY: per the contract.
     unsafe {
         let data = (v as *const u8).add(OFFSET_VECTOR__DATA);
@@ -157,6 +170,8 @@ unsafe fn schar(v: *const c_void, i: isize) -> u32 {
 ///
 /// V must point at a Lisp string.
 unsafe fn print_string(v: *const c_void, f: *mut libc::FILE) {
+    debug_assert!(!v.is_null() && !f.is_null(), "string and stream must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let widetag = widetag_of(v as *const u8);
@@ -203,6 +218,8 @@ pub unsafe extern "C" fn debug_print(string: Lispobj) -> Lispobj {
 ///
 /// SYMBOL must point at a symbol.
 unsafe fn symbol_package_id(symbol: *const c_void) -> u32 {
+    debug_assert!(!symbol.is_null(), "symbol must be non-null");
+
     // SAFETY: per the contract; the C reads this unaligned too.
     unsafe {
         let p = (symbol as *const u8).add(crate::offsets::SYMBOL_PACKAGE_ID_OFFSET);
@@ -217,6 +234,8 @@ unsafe fn symbol_package_id(symbol: *const c_void) -> u32 {
 /// S must point at a symbol.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn symbol_package(s: *const c_void) -> Lispobj {
+    debug_assert!(!s.is_null(), "symbol must be non-null");
+
     static mut WARNED: c_int = 0;
     // SAFETY: the package vector is a plain global.
     unsafe {
@@ -318,6 +337,8 @@ unsafe fn print_entry_name(name: Lispobj, f: *mut libc::FILE) {
 ///
 /// CODE must point at a code object.
 unsafe fn code_text_start(code: *const c_void) -> *const u8 {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let boxed = word(code, OFFSET_CODE__BOXED_SIZE) & 0xFFFF_FFFF;
@@ -331,6 +352,8 @@ unsafe fn code_text_start(code: *const c_void) -> *const u8 {
 ///
 /// CODE must point at a code object.
 unsafe fn code_total_nwords(code: *const c_void) -> usize {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (word(code, 0) >> 32) as usize }
 }
@@ -597,6 +620,8 @@ pub unsafe extern "C" fn print_backtrace_frame(
 ///
 /// THREAD must be a live thread.
 unsafe fn calc_altstack_base(thread: *const c_void) -> *const c_void {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         (thread as *const u8)
@@ -611,6 +636,8 @@ unsafe fn calc_altstack_base(thread: *const c_void) -> *const c_void {
 ///
 /// THREAD must be a live thread.
 unsafe fn altstack_pointer_p(thread: *const c_void, p: *const c_void) -> bool {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         p as usize > calc_altstack_base(thread) as usize
@@ -624,6 +651,8 @@ unsafe fn altstack_pointer_p(thread: *const c_void, p: *const c_void) -> bool {
 ///
 /// THREAD must be a live thread.
 unsafe fn stack_pointer_p(thread: *const c_void, p: *const c_void) -> bool {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let alignment = core::mem::size_of::<*mut c_void>();
@@ -650,6 +679,8 @@ unsafe fn stack_pointer_p(thread: *const c_void, p: *const c_void) -> bool {
 ///
 /// THREAD must be a live thread.
 unsafe fn ra_pointer_p(thread: *const c_void, ra: *const c_void) -> bool {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { !stack_pointer_p(thread, ra) }
 }
@@ -822,6 +853,8 @@ pub unsafe extern "C" fn print_backtrace_from_context(
 ///
 /// THREAD must be a live thread.
 unsafe fn read_tls(thread: *const c_void, index: usize) -> Lispobj {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (thread as *const u8).add(index).cast::<Lispobj>().read() }
 }
@@ -832,6 +865,9 @@ unsafe fn read_tls(thread: *const c_void, index: usize) -> Lispobj {
 ///
 /// THREAD must be a live thread and N in range.
 unsafe fn nth_interrupt_context(thread: *const c_void, n: c_int) -> *mut c_void {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+    debug_assert!(n >= 0, "context index must be non-negative");
+
     // SAFETY: per the contract.
     unsafe {
         let base = (thread as *const u8)

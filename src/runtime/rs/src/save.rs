@@ -45,6 +45,8 @@ const CORE_MAGIC: Lispobj = 0x5342_434c;
 ///
 /// BASE + OFFSET must be readable as a word.
 unsafe fn word_at(base: *mut c_void, offset: usize) -> Lispobj {
+    debug_assert!(!base.is_null(), "object must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (base as *mut u8).add(offset).cast::<Lispobj>().read_unaligned() }
 }
@@ -55,6 +57,8 @@ unsafe fn word_at(base: *mut c_void, offset: usize) -> Lispobj {
 ///
 /// BASE + OFFSET must be writable as a word.
 unsafe fn set_word_at(base: *mut c_void, offset: usize, value: Lispobj) {
+    debug_assert!(!base.is_null(), "object must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (base as *mut u8).add(offset).cast::<Lispobj>().write_unaligned(value) }
 }
@@ -135,6 +139,8 @@ fn runtime_options_words() -> usize {
 ///
 /// FILE must be a writable core file.
 unsafe fn write_lispobj(obj: Lispobj, file: *mut libc::FILE) {
+    debug_assert!(!file.is_null(), "stream must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if libc::fwrite(&obj as *const Lispobj as *const c_void, SIZEOF_CORE_ENTRY_ELT, 1, file)
@@ -151,6 +157,8 @@ unsafe fn write_lispobj(obj: Lispobj, file: *mut libc::FILE) {
 ///
 /// FILE must be a writable core file.
 unsafe fn write_memsize_options(file: *mut libc::FILE, options: c_int) {
+    debug_assert!(!file.is_null(), "stream must be non-null");
+
     let size = (runtime_options_words() as c_int + options - 1) as usize;
     let array: [Lispobj; 6] = [
         RUNTIME_OPTIONS_MAGIC,
@@ -188,6 +196,9 @@ unsafe fn write_bytes_to_file(
     bytes: usize,
     compression: c_int,
 ) {
+    debug_assert!(!file.is_null(), "stream must be non-null");
+    debug_assert!(!addr.is_null(), "data must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if compression == COMPRESSION_LEVEL_NONE {
@@ -231,6 +242,9 @@ unsafe fn write_bytes(
     file_offset: libc::off_t,
     compression: c_int,
 ) -> libc::c_long {
+    debug_assert!(!file.is_null(), "stream must be non-null");
+    debug_assert!(!addr.is_null(), "data must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         libc::fflush(file);
@@ -258,6 +272,8 @@ unsafe fn output_space(
     file_offset: libc::off_t,
     core_compression_level: c_int,
 ) {
+    debug_assert!(!file.is_null(), "stream must be non-null");
+
     let names: [&core::ffi::CStr; 7] = [
         c"",
         c"dynamic",
@@ -307,6 +323,8 @@ unsafe fn output_space(
 ///
 /// FILENAME must be a C string in a writable filesystem.
 unsafe fn open_core_for_saving(filename: *mut c_char) -> *mut libc::FILE {
+    debug_assert!(!filename.is_null(), "core filename must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         libc::unlink(filename);
@@ -321,6 +339,8 @@ unsafe fn open_core_for_saving(filename: *mut c_char) -> *mut libc::FILE {
 ///
 /// THREAD must be the current thread, stopped for the save.
 unsafe fn unwind_binding_stack(thread: *mut c_void) {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let verbose = !noinform();
@@ -380,6 +400,8 @@ unsafe fn unwind_binding_stack(thread: *mut c_void) {
 ///
 /// FILE must be a writable core file.
 unsafe fn write_static_space_constants(file: *mut libc::FILE) {
+    debug_assert!(!file.is_null(), "stream must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let ptr = static_space_trailer_start;
@@ -613,6 +635,8 @@ pub unsafe extern "C" fn save_to_filehandle(
 ///
 /// BUF must be readable for SIZE bytes.
 unsafe fn check_runtime_build_id(buf: *mut c_void, size: usize) -> bool {
+    debug_assert!(!buf.is_null(), "buffer must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let build_id_ptr = (&raw const build_id).cast::<c_char>();
@@ -639,6 +663,8 @@ unsafe fn check_runtime_build_id(buf: *mut c_void, size: usize) -> bool {
 ///
 /// RUNTIME_PATH must be a readable executable.
 unsafe fn load_runtime(runtime_path: *mut c_char, size_out: *mut usize) -> *mut c_void {
+    debug_assert!(!runtime_path.is_null() && !size_out.is_null(), "runtime path and size must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let core_offset = search_for_embedded_core(runtime_path, core::ptr::null_mut());
@@ -692,6 +718,8 @@ pub unsafe extern "C" fn save_runtime_to_filehandle(
     runtime_size: usize,
     _application_type: c_int,
 ) -> bool {
+    debug_assert!(!output.is_null() && !runtime.is_null(), "runtime image and stream must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if libc::fwrite(runtime, 1, runtime_size, output) != runtime_size {
@@ -777,6 +805,8 @@ unsafe fn page_words_used(index: c_int) -> u32 {
 ///
 /// THREAD must be the current thread, stopped for the save.
 unsafe fn prepare_dynamic_space_for_final_gc(thread: *mut c_void) {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         prepare_immobile_space_for_final_gc();

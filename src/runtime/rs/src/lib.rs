@@ -243,18 +243,41 @@ extern crate std;
 
 // The test harness links std, which provides its own panic handler.
 #[cfg(not(test))]
+struct PanicMessage {
+    bytes: [u8; 512],
+    len: usize,
+}
+
+#[cfg(not(test))]
+impl core::fmt::Write for PanicMessage {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let n = s.len().min(self.bytes.len() - self.len);
+        self.bytes[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+#[cfg(not(test))]
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    use core::fmt::Write;
+
+    let mut message = PanicMessage {
+        bytes: [0; 512],
+        len: 0,
+    };
+    let _ = writeln!(message, "{}", info.message());
     unsafe extern "C" {
         fn abort() -> !;
     }
-    // SAFETY: abort() is provided by libc, which the runtime links
-    // against; it never returns.  (Calling an extern function is one
-    // of the few things that inherently require unsafe here; the
-    // other is dereferencing C-provided pointers at the FFI entry
-    // points.)
-    // SAFETY: abort has no preconditions.
-    unsafe { abort() }
+    // SAFETY: the message buffer is local and valid for LEN bytes; fd 2 is
+    // stderr, which the runtime may have, and write never retains the
+    // pointer.
+    unsafe {
+        libc::write(2, message.bytes.as_ptr().cast(), message.len);
+        abort()
+    }
 }
 
 // With panic=abort nothing ever unwinds, but precompiled core
