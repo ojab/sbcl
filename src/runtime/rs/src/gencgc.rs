@@ -1450,6 +1450,202 @@ pub unsafe extern "C" fn maybe_adjust_large_object(
     }
 }
 
+/// True if PAGE ends a contiguous block of objects.
+#[inline]
+unsafe fn page_ends_contiguous_block_p(page: c_int, _generation: c_char) -> bool {
+    unsafe {
+        page_words_used(page) < GENCGC_PAGE_WORDS
+            || page_starts_contiguous_block_p(page + 1)
+    }
+}
+
+// gc_page_pins uses 0xFF for a page that is entirely pinned.
+const PAGE_PINNED: u8 = 0xFF;
+
+/// Free all pages still in from_space after live objects have been moved.
+///
+/// # Safety
+///
+/// Called during collection after the newspace has been scavenged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn free_oldspace() {
+    let mut bytes_freed = 0usize;
+    let mut page = 0;
+    while page < unsafe { next_free_page } {
+        unsafe {
+            if page_gen(page) as c_int == from_space as c_int {
+                debug_assert!(
+                    page_cards_all_marked_nonsticky(page) != 0,
+                    "freeing page with unmarked cards"
+                );
+                let used = page_words_used(page);
+                if used != 0 {
+                    set_page_need_to_zero(page, true);
+                }
+                set_page_bytes_used(page, 0);
+                reset_page_flags(page);
+                bytes_freed += used << WORD_SHIFT;
+            }
+        }
+        page += 1;
+    }
+    unsafe {
+        *generation_bytes_allocated(from_space) -= bytes_freed as u64;
+        bytes_allocated -= bytes_freed;
+    }
+}
+
+/// Free the pages occupied by a large object.
+///
+/// # Safety
+///
+/// WHERE and END must delimit a live large object in dynamic space.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn free_large_object(where_: *mut Lispobj, end: *mut Lispobj) {
+    debug_assert!(!where_.is_null() && !end.is_null(), "null object bounds");
+    debug_assert!(where_ < end, "empty object range");
+    let first = crate::gc_common::find_page_index(where_.cast());
+    let last = unsafe { crate::gc_common::find_page_index(end.cast::<u8>().sub(1).cast()) };
+    debug_assert!(first >= 0 && last >= first);
+    let g = unsafe { page_gen(first) };
+    debug_assert!(
+        unsafe { page_ends_contiguous_block_p(last, g) },
+        "large object does not end its region"
+    );
+
+    // Perform all assertions before clobbering anything.
+    let mut page = first;
+    while page <= last {
+        unsafe {
+            debug_assert!(page_single_obj_p(page), "large object page is not single-object");
+            debug_assert_eq!(page_gen(page), g, "large object spans generations");
+            debug_assert_eq!(page_scan_start(page), where_.cast::<u8>());
+        }
+        page += 1;
+    }
+
+    let mut bytes_freed = 0usize;
+    page = first;
+    while page <= last {
+        unsafe {
+            let used = page_words_used(page);
+            if used != 0 {
+                set_page_need_to_zero(page, true);
+            }
+            set_page_bytes_used(page, 0);
+            reset_page_flags(page);
+            bytes_freed += used << WORD_SHIFT;
+        }
+        page += 1;
+    }
+    unsafe {
+        *generation_bytes_allocated(g) -= bytes_freed as u64;
+        bytes_allocated -= bytes_freed;
+    }
+}
+
+/// Call PROC for each contiguous range in GENERATION; stop when it returns
+/// non-zero.
+///
+/// # Safety
+///
+/// PROC must be a valid C callback. GENERATION is -1 or a real generation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn walk_generation(
+    proc: unsafe extern "C" fn(*mut Lispobj, *mut Lispobj, *mut c_void) -> usize,
+    generation: c_char,
+    extra: *mut c_void,
+) -> usize {
+    debug_assert!(
+        generation >= -1 && generation < NUM_GENERATIONS as c_char,
+        "generation {generation} out of range"
+    );
+    let genmask: i32 = if generation >= 0 {
+        1 << generation
+    } else {
+        -1
+    };
+    let mut i = 0;
+    while i < unsafe { next_free_page } {
+        unsafe {
+            if page_words_used(i) != 0 && ((1 << page_gen(i)) & genmask) != 0 {
+                debug_assert!(
+                    page_starts_contiguous_block_p(i),
+                    "generation range does not start a block"
+                );
+                let mut last_page = i;
+                while !page_ends_contiguous_block_p(last_page, page_gen(i)) {
+                    last_page += 1;
+                }
+                let result = proc(
+                    page_address(i).cast(),
+                    page_address(last_page)
+                        .cast::<Lispobj>()
+                        .add(page_words_used(last_page)),
+                    extra,
+                );
+                if result != 0 {
+                    return result;
+                }
+                i = last_page;
+            }
+        }
+        i += 1;
+    }
+    0
+}
+
+/// Close the six collector allocation regions, updating the page table.
+///
+/// # Safety
+///
+/// Must be called on the collector thread while the page table is locked as
+/// required by the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_close_collector_regions(flag: c_int) {
+    unsafe fn close(index: usize, page_type: c_int) {
+        let region = core::ptr::addr_of_mut!(gc_alloc_region[index]).cast::<u8>();
+        if !unsafe { region_start(region) }.is_null() {
+            unsafe { gc_close_region(region, page_type) };
+        }
+    }
+    unsafe {
+        close(3, flag | PAGE_TYPE_CODE_U32);
+        close(4, PAGE_TYPE_BOXED_U32);
+        close(2, PAGE_TYPE_UNBOXED_U32);
+        close(0, PAGE_TYPE_MIXED_U32);
+        close(1, PAGE_TYPE_SMALL_MIXED_U32);
+        close(5, PAGE_TYPE_CONS_U32);
+    }
+}
+
+/// Move entirely-pinned pages into new_space without copying them.
+///
+/// # Safety
+///
+/// Called during collection after root pinning.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn move_pinned_pages_to_newspace() {
+    debug_assert!(unsafe { from_space } >= 0 && unsafe { new_space } >= 0);
+    let mut i = 0;
+    while i < unsafe { next_free_page } {
+        unsafe {
+            if *gc_page_pins.add(i as usize) == PAGE_PINNED
+                && page_gen(i) as c_int == from_space as c_int
+                && (page_single_obj_p(i)
+                    || (is_code_type(page_type_of(i) as c_int)
+                        && pin_all_dynamic_space_code != 0))
+            {
+                set_page_gen(i, new_space);
+                let used = page_bytes_used(i);
+                *generation_bytes_allocated(new_space) += used as u64;
+                *generation_bytes_allocated(from_space) -= used as u64;
+            }
+        }
+        i += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -265,6 +265,8 @@ extern lispobj dynspace_codeblob_tree_snapshot;
 extern lispobj conservative_root_p(lispobj addr, page_index_t addr_page_index);
 extern lispobj dynamic_space_obj_from_ambiguous_ptr(void* word, page_index_t page);
 extern void maybe_adjust_large_object(lispobj* where, page_index_t first_page, sword_t nwords);
+extern void free_oldspace(void);
+extern void move_pinned_pages_to_newspace(void);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -1633,16 +1635,6 @@ static void newspace_full_scavenge(generation_index_t generation)
     record_new_regions_below = 1 + page_table_pages;
 }
 
-void gc_close_collector_regions(int flag)
-{
-    ensure_region_closed(code_region, flag|PAGE_TYPE_CODE);
-    ensure_region_closed(boxed_region, PAGE_TYPE_BOXED);
-    ensure_region_closed(unboxed_region, PAGE_TYPE_UNBOXED);
-    ensure_region_closed(mixed_region, PAGE_TYPE_MIXED);
-    ensure_region_closed(small_mixed_region, PAGE_TYPE_SMALL_MIXED);
-    ensure_region_closed(cons_region, PAGE_TYPE_CONS);
-}
-
 /* Do a complete scavenge of the newspace generation. */
 static void
 scavenge_newspace(generation_index_t generation)
@@ -1816,106 +1808,6 @@ unprotect_oldspace(void)
 #endif
 }
 
-/* Work through all the pages and free any in from_space.
- * Live non-pinned objects will have been copied to new pages.
- * Pinned objects are no longer in 'from_space', as the containing
- * page is now in a different generation.
- * Bytes_allocated and the generation bytes_allocated
- * counter are updated. */
-static void free_oldspace(void)
-{
-    uword_t bytes_freed = 0;
-    page_index_t page;
-    for (page = 0; page < next_free_page; ++page) {
-        if (page_table[page].gen == from_space) {
-            /* Should already be unprotected by unprotect_oldspace(). */
-            gc_dcheck(page_cards_all_marked_nonsticky(page));
-            /* Free the page. */
-            int used = page_words_used(page);
-            if (used) set_page_need_to_zero(page, 1);
-            set_page_bytes_used(page, 0);
-            reset_page_flags(page);
-            bytes_freed += used << WORD_SHIFT;
-        }
-    }
-    generations[from_space].bytes_allocated -= bytes_freed;
-    bytes_allocated -= bytes_freed;
-}
-void free_large_object(lispobj* where, lispobj* end)
-{
-    page_index_t first = find_page_index(where);
-    page_index_t last = find_page_index((char*)end - 1);
-    generation_index_t g = page_table[first].gen;
-    gc_assert(page_ends_contiguous_block_p(last, g));
-    uword_t bytes_freed = 0;
-    page_index_t page;
-    // Perform all assertions before clobbering anything
-    for (page = first ; page <= last ; ++page) {
-        gc_assert(page_single_obj_p(page)); // redundant for the first page
-        gc_assert(page_table[page].gen == g); // also redundant
-        gc_assert(page_scan_start(page) == where);
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-        // FIXME: I've seen this check fail very often if -DDEBUG. Is it just wrong?
-        // gc_dcheck(page_cards_all_marked_nonsticky(page));
-#else
-        /* Force page to be writable. As much as memory faults should not occur
-         * during GC, they are allowed, and this step will ensure writability. */
-        *page_address(page) = 0;
-#endif
-    }
-    // Copied from free_oldspace
-    for (page = first ; page <= last ; ++page) {
-        int used = page_words_used(page);
-        if (used) set_page_need_to_zero(page, 1);
-        set_page_bytes_used(page, 0);
-        reset_page_flags(page);
-        bytes_freed += used << WORD_SHIFT;
-    }
-    generations[g].bytes_allocated -= bytes_freed;
-    bytes_allocated -= bytes_freed;
-}
-
-/* Call 'proc' with pairs of addresses demarcating ranges in the
- * specified generation.
- * Stop if any invocation returns non-zero, and return that value */
-uword_t
-walk_generation(uword_t (*proc)(lispobj*,lispobj*,void*),
-                generation_index_t generation, void* extra)
-{
-    page_index_t i;
-    int genmask = generation >= 0 ? 1 << generation : ~0;
-
-    for (i = 0; i < next_free_page; i++) {
-        if ((page_words_used(i) != 0) && ((1 << page_table[i].gen) & genmask)) {
-            page_index_t last_page;
-
-            /* This should be the start of a contiguous block */
-            gc_assert(page_starts_contiguous_block_p(i));
-
-            /* Need to find the full extent of this contiguous block in case
-               objects span pages. */
-
-            /* Now work forward until the end of this contiguous area is
-               found. */
-            for (last_page = i; ;last_page++)
-                /* Check whether this is the last page in this contiguous
-                 * block. */
-                if (page_ends_contiguous_block_p(last_page, page_table[i].gen))
-                    break;
-
-            uword_t result =
-                proc((lispobj*)page_address(i),
-                     (lispobj*)page_address(last_page) + page_words_used(last_page),
-                     extra);
-            if (result) return result;
-
-            i = last_page;
-        }
-    }
-    return 0;
-}
-
-
 /* Write-protect all the dynamic boxed pages in the given generation. */
 static void
 write_protect_generation_pages(generation_index_t generation)
@@ -1976,31 +1868,6 @@ write_protect_generation_pages(generation_index_t generation)
         printf("HW protected %d, SW protected %d\n", n_hw_prot, n_sw_prot);
     }
 #endif
-}
-
-static void
-move_pinned_pages_to_newspace()
-{
-    page_index_t i;
-
-    /* scavenge() will evacuate all oldspace pages, but no newspace
-     * pages.  Pinned pages are precisely those pages which must not
-     * be evacuated, so move them to newspace directly. */
-
-    for (i = 0; i < next_free_page; i++) {
-        /* 'pinned' is cleared lazily, so test the 'gen' field as well. */
-        if (gc_page_pins[i] == PAGE_PINNED &&
-            page_table[i].gen == from_space &&
-            (page_single_obj_p(i) ||
-             (is_code(page_table[i].type) && pin_all_dynamic_space_code))) {
-            page_table[i].gen = new_space;
-            /* And since we're moving the pages wholesale, also adjust
-             * the generation allocation counters. */
-            page_bytes_t used = page_bytes_used(i);
-            generations[new_space].bytes_allocated += used;
-            generations[from_space].bytes_allocated -= used;
-        }
-    }
 }
 
 #if !(defined LISP_FEATURE_X86 || defined LISP_FEATURE_X86_64)
