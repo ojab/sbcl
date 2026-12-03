@@ -247,6 +247,8 @@ pub extern "C" fn get_alien_linkage_table_initializer() -> *mut Lispobj {
 ///
 /// BASE + OFFSET must be readable as a word.
 unsafe fn field(base: *const c_void, offset: usize) -> Lispobj {
+    debug_assert!(!base.is_null(), "object must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (base as *const u8).add(offset).cast::<Lispobj>().read_unaligned() }
 }
@@ -257,6 +259,8 @@ unsafe fn field(base: *const c_void, offset: usize) -> Lispobj {
 ///
 /// BASE + OFFSET must be writable as a word.
 unsafe fn set_field(base: *mut c_void, offset: usize, value: Lispobj) {
+    debug_assert!(!base.is_null(), "object must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (base as *mut u8).add(offset).cast::<Lispobj>().write_unaligned(value) }
 }
@@ -278,6 +282,8 @@ fn lowtag_of(obj: Lispobj) -> usize {
 ///
 /// OBJ must point at an instance.
 unsafe fn layout_word(obj: *const u8) -> Lispobj {
+    debug_assert!(!obj.is_null(), "layout must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (obj.add(4) as *const u32).read_unaligned() as Lispobj }
 }
@@ -288,6 +294,8 @@ unsafe fn layout_word(obj: *const u8) -> Lispobj {
 ///
 /// BASE must point at the first word of an object.
 unsafe fn compute_lispobj(base: *mut Lispobj) -> Lispobj {
+    debug_assert!(!base.is_null(), "object must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let widetag = *base & WIDETAG_MASK as Lispobj;
@@ -316,6 +324,8 @@ fn other_immediate_lowtag_p(header: Lispobj) -> bool {
 ///
 /// SYMBOL must point at a symbol struct.
 unsafe fn tls_index_of(symbol: *const c_void) -> usize {
+    debug_assert!(!symbol.is_null(), "symbol must be non-null");
+
     // SAFETY: per the contract; on x86-64 the index is the header's high half.
     unsafe { (symbol as *const u8).add(SYMBOL_TLS_INDEX_OFFSET).cast::<u32>().read_unaligned() as usize }
 }
@@ -326,6 +336,8 @@ unsafe fn tls_index_of(symbol: *const c_void) -> usize {
 ///
 /// CODE must point at a code object.
 unsafe fn code_total_nwords(code: *const c_void) -> usize {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (field(code, 0) >> 32) as usize }
 }
@@ -336,6 +348,8 @@ unsafe fn code_total_nwords(code: *const c_void) -> usize {
 ///
 /// CODE must point at a code object.
 unsafe fn code_boxed_len(code: *const c_void) -> usize {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (field(code, OFFSET_CODE__BOXED_SIZE) & 0xFFFF_FFFF) as usize }
 }
@@ -346,6 +360,8 @@ unsafe fn code_boxed_len(code: *const c_void) -> usize {
 ///
 /// CODE must point at a code object.
 unsafe fn code_header_words(code: *const c_void) -> isize {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (code_boxed_len(code) >> 3) as isize }
 }
@@ -356,6 +372,8 @@ unsafe fn code_header_words(code: *const c_void) -> isize {
 ///
 /// CODE must point at a code object.
 unsafe fn code_trailer_len(code: *const c_void) -> u16 {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let p = (code as *const u8)
@@ -371,6 +389,8 @@ unsafe fn code_trailer_len(code: *const c_void) -> u16 {
 ///
 /// CODE must point at a code object.
 unsafe fn code_text_start(code: *const c_void) -> *mut u8 {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (code as *mut u8).add(code_boxed_len(code)) }
 }
@@ -381,6 +401,8 @@ unsafe fn code_text_start(code: *const c_void) -> *mut u8 {
 ///
 /// CODE must point at a code object.
 unsafe fn code_jumptable_start(code: *const c_void) -> *mut Lispobj {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if field(code, OFFSET_CODE__BOXED_SIZE) != 0 {
@@ -397,6 +419,8 @@ unsafe fn code_jumptable_start(code: *const c_void) -> *mut Lispobj {
 ///
 /// TABLE must be a jump table or null.
 unsafe fn jumptable_count(table: *const Lispobj) -> u32 {
+    debug_assert!(!table.is_null(), "jump table must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if table.is_null() {
@@ -413,6 +437,8 @@ unsafe fn jumptable_count(table: *const Lispobj) -> u32 {
 ///
 /// CODE must point at a code object.
 unsafe fn code_fun_table(code: *const c_void) -> *const u32 {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         (code as *const u8)
@@ -427,6 +453,8 @@ unsafe fn code_fun_table(code: *const c_void) -> *const u32 {
 ///
 /// CODE must point at a code object.
 unsafe fn code_n_funs(code: *const c_void) -> u32 {
+    debug_assert!(!code.is_null(), "code must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if code_trailer_len(code) == 0 {
@@ -443,6 +471,8 @@ unsafe fn code_n_funs(code: *const c_void) -> u32 {
 ///
 /// V must point at a vector.
 unsafe fn vector_len(v: *const c_void) -> isize {
+    debug_assert!(!v.is_null(), "vector must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (field(v, OFFSET_VECTOR__LENGTH_) >> 1) as isize }
 }
@@ -453,6 +483,8 @@ unsafe fn vector_len(v: *const c_void) -> isize {
 ///
 /// S must point at a symbol.
 unsafe fn symbol_linkage_index(s: *const c_void) -> u32 {
+    debug_assert!(!s.is_null(), "symbol must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if s as usize == crate::support::static_space_address(crate::offsets::NIL_SYMBOL_SLOTS_OFFSET) {
@@ -485,6 +517,8 @@ struct Range {
 ///
 /// ADJ must be a heap adjustment, and the ranges whatever set_adjustment set.
 unsafe fn calc_adjustment(adj: *const HeapAdjust, x: Lispobj) -> isize {
+    debug_assert!(!adj.is_null(), "adjustment table must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let adj = &*adj;
@@ -504,6 +538,8 @@ unsafe fn calc_adjustment(adj: *const HeapAdjust, x: Lispobj) -> isize {
 ///
 /// As for calc_adjustment.
 unsafe fn adjust_word(adj: *const HeapAdjust, word: Lispobj) -> Lispobj {
+    debug_assert!(!adj.is_null(), "adjustment table must be non-null");
+
     // SAFETY: per the contract.
     unsafe { word.wrapping_add(calc_adjustment(adj, word) as Lispobj) }
 }
@@ -514,6 +550,8 @@ unsafe fn adjust_word(adj: *const HeapAdjust, word: Lispobj) -> Lispobj {
 ///
 /// WHERE must be a writable word, and ADJ a heap adjustment.
 unsafe fn adjust_word_at(where_: *mut Lispobj, adj: *const HeapAdjust) {
+    debug_assert!(!where_.is_null() && !adj.is_null(), "slot and adjustment table must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let word = where_.read_unaligned();
@@ -530,6 +568,8 @@ unsafe fn adjust_word_at(where_: *mut Lispobj, adj: *const HeapAdjust) {
 ///
 /// WHERE must be NWORDS writable words, and ADJ a heap adjustment.
 unsafe fn adjust_pointers(where_: *mut Lispobj, n_words: isize, adj: *const HeapAdjust) {
+    debug_assert!(!where_.is_null() && !adj.is_null(), "range and adjustment table must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         for i in 0..n_words {
@@ -598,6 +638,8 @@ unsafe fn set_page_scan_start_offset(page: c_int, offset: usize) {
 ///
 /// REGION must point at an abort region.
 unsafe fn gc_init_region(region: *mut u8) {
+    debug_assert!(!region.is_null(), "region must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         (region.add(0) as *mut usize).write(0x1000);
@@ -612,6 +654,8 @@ unsafe fn gc_init_region(region: *mut u8) {
 ///
 /// SPACES and ADJ must be the loader's tables.
 unsafe fn set_adjustment(spaces: *const CoreparseSpace, adj: *mut HeapAdjust, id: usize, actual_addr: usize) {
+    debug_assert!(!spaces.is_null() && !adj.is_null(), "space table must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let space = &*spaces.add(id);
@@ -647,6 +691,8 @@ unsafe fn set_adjustment(spaces: *const CoreparseSpace, adj: *mut HeapAdjust, id
 ///
 /// CODE must point at a code object.
 unsafe fn adjust_code_refs(adj: *const HeapAdjust, code: *const c_void) {
+    debug_assert!(!adj.is_null() && !code.is_null(), "adjustment and code must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let instructions = code_text_start(code);
@@ -681,6 +727,8 @@ unsafe fn adjust_code_refs(adj: *const HeapAdjust, code: *const c_void) {
 ///
 /// FUN must point at a simple-fun.
 unsafe fn fix_fun_header_layout(fun: *mut Lispobj, adj: *const HeapAdjust) {
+    debug_assert!(!fun.is_null() && !adj.is_null(), "function and adjustment must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let slot = (fun as *mut u8).add(4) as *mut u32;
@@ -698,6 +746,8 @@ unsafe fn fix_fun_header_layout(fun: *mut Lispobj, adj: *const HeapAdjust) {
 ///
 /// START..END must be a decoded space, and ADJ the relocation.
 unsafe fn fix_space(start: usize, end: *mut Lispobj, adj: *mut HeapAdjust) {
+    debug_assert!(!end.is_null() && !adj.is_null(), "space and adjustment must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         (*adj).n_relocs_abs = 0;
@@ -905,6 +955,8 @@ unsafe fn fix_space(start: usize, end: *mut Lispobj, adj: *mut HeapAdjust) {
 ///
 /// The spaces must be mapped and ADJ the adjustments.
 unsafe fn relocate_heap(adj: *mut HeapAdjust) {
+    debug_assert!(!adj.is_null(), "adjustment table must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         for i in FIRST_USABLE_LINKAGE_ELT..linkage_table_count as usize {
@@ -1010,6 +1062,9 @@ pub struct CoreparseSpace {
 ///
 /// INPUT must hold N entries.
 unsafe fn init_coreparse_spaces(n: usize, input: *const CoreparseSpace) -> *mut CoreparseSpace {
+    debug_assert!(n <= N_SPACES, "too many core spaces");
+    debug_assert!(n == 0 || !input.is_null(), "space table must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let output = checked_malloc(core::mem::size_of::<CoreparseSpace>() * N_SPACES)
@@ -1041,6 +1096,11 @@ unsafe fn process_directory(
     spaces: *mut CoreparseSpace,
     adj: *mut HeapAdjust,
 ) {
+    debug_assert!(count >= 0, "directory count must be non-negative");
+    debug_assert!(count == 0 || !entry.is_null(), "directory entries must be non-null");
+    debug_assert!(fd >= 0, "core file descriptor must be valid");
+    debug_assert!(!spaces.is_null() && !adj.is_null(), "space tables must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let code_start = sb_lisp_code_start();
@@ -1358,6 +1418,9 @@ pub unsafe extern "C" fn gc_load_corefile_ptes(
     adj: *mut HeapAdjust,
     patchp: bool,
 ) {
+    debug_assert!(fd >= 0, "core file descriptor must be valid");
+    debug_assert!(!spaces.is_null() && !adj.is_null(), "space tables must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if next_free_page as Lispobj != n_ptes {
@@ -1519,6 +1582,8 @@ pub unsafe extern "C" fn load_core_file(
     file_offset: i64,
     merge_core_pages: c_int,
 ) -> crate::runtime::InitFunctions {
+    debug_assert!(!file.is_null(), "core filename must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let fd = libc::open(file, 0);
@@ -1708,6 +1773,8 @@ pub unsafe extern "C" fn load_core_file(
 /// NAME must be a C string, and the asm routines component loaded.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn get_asm_routine_by_name(name: *const c_char, index: *mut c_int) -> *mut c_char {
+    debug_assert!(!name.is_null(), "routine name must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let code = asm_routines_start as *const c_void;
@@ -1761,6 +1828,8 @@ pub unsafe extern "C" fn get_asm_routine_by_name(name: *const c_char, index: *mu
 /// ROUTINE must name a routine, and the asm routines are writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn asm_routine_poke(routine: *const c_char, offset: c_int, byte: c_char) {
+    debug_assert!(!routine.is_null(), "routine name must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let address = get_asm_routine_by_name(routine, core::ptr::null_mut());
@@ -2138,6 +2207,8 @@ unsafe fn page_scan_start_offset(index: c_int) -> usize {
 /// PTES must hold next_free_page entries.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_store_corefile_ptes(ptes: *mut c_void) {
+    debug_assert!(unsafe { next_free_page } <= 0 || !ptes.is_null(), "page table output must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         for i in 0..next_free_page {

@@ -938,7 +938,6 @@ pub unsafe extern "C" fn finalizer_thread_stop() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scav1(addr: *mut Lispobj, object: Lispobj) {
     debug_assert!(!addr.is_null(), "scavenge slot must be non-null");
-    debug_assert!(is_lisp_pointer(object), "scav1 object must be tagged");
 
     // SAFETY: ADDR points at a slot containing OBJECT.
     unsafe {

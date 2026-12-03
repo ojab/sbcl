@@ -121,6 +121,8 @@ unsafe fn dumpmaps() {
 ///
 /// Takes a mapping of the requested size; the caller owns it.
 unsafe fn try_find_hole(len: usize) -> *mut c_void {
+    debug_assert!(len > 0, "hole size must be positive");
+
     // MAP_FIXED_NOREPLACE is the point of the exercise: without it the
     // kernel may place the mapping anywhere, and the holes read from the
     // maps file are not holes at all.
@@ -199,6 +201,8 @@ pub unsafe extern "C" fn os_alloc_gc_space(
     addr: *mut c_void,
     len: usize,
 ) -> *mut c_void {
+    debug_assert!(len > 0, "space size must be positive");
+
     let protection = if attributes & IS_GUARD_PAGE != 0 {
         OS_VM_PROT_NONE
     } else {

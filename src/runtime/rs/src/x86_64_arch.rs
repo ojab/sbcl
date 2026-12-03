@@ -163,6 +163,7 @@ unsafe fn static_symbol_value(offset: usize) -> *mut Lispobj {
 ///
 /// Only valid on x86-64.
 unsafe fn cpuid(info: u32, subinfo: u32, eax: &mut u32, ebx: &mut u32, ecx: &mut u32, edx: &mut u32) {
+
     let r = if subinfo == 0 {
         core::arch::x86_64::__cpuid(info)
     } else {
@@ -180,6 +181,7 @@ unsafe fn cpuid(info: u32, subinfo: u32, eax: &mut u32, ebx: &mut u32, ecx: &mut
 ///
 /// Only valid when OSXSAVE is present.
 unsafe fn xgetbv(eax: &mut u32, edx: &mut u32) {
+
     // SAFETY: per the contract.
     unsafe {
         core::arch::asm!("xgetbv", in("ecx") 0u32, out("eax") *eax, out("edx") *edx);
@@ -345,6 +347,8 @@ pub unsafe extern "C" fn untune_asm_routines_for_microarch() {
 /// CONTEXT must be a live signal context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_context_flags_addr(context: *mut c_void) -> *mut i64 {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract; EFLAGS is gregs[17] on Linux, not one of the
     // instruction-encoded general registers.
     unsafe { crate::x86_64_linux_os::greg_addr(context, REG_EFL) }
@@ -357,6 +361,8 @@ pub unsafe extern "C" fn os_context_flags_addr(context: *mut c_void) -> *mut i64
 /// CONTEXT must be a live signal context pointing at a trap.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arch_skip_instruction(context: *mut c_void) {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let pc = crate::os_common::os_context_pc(context) as *mut u8;
@@ -394,6 +400,8 @@ pub unsafe extern "C" fn arch_skip_instruction(context: *mut c_void) {
 /// CONTEXT must be a live signal context pointing at an error trap.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arch_internal_error_arguments(context: *mut c_void) -> *mut u8 {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (crate::os_common::os_context_pc(context) as *mut u8).add(1) }
 }
@@ -404,6 +412,8 @@ pub unsafe extern "C" fn arch_internal_error_arguments(context: *mut c_void) -> 
 ///
 /// THREAD must be a live thread.
 unsafe fn get_pseudo_atomic_atomic(thread: *const c_void) -> bool {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { field(thread, OFFSET_THREAD__PSEUDO_ATOMIC_BITS) & !1 != 0 }
 }
@@ -414,6 +424,8 @@ unsafe fn get_pseudo_atomic_atomic(thread: *const c_void) -> bool {
 ///
 /// THREAD must be a live thread.
 unsafe fn set_pseudo_atomic_interrupted(thread: *mut c_void) {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if !get_pseudo_atomic_atomic(thread) {
@@ -434,6 +446,8 @@ unsafe fn set_pseudo_atomic_interrupted(thread: *mut c_void) {
 ///
 /// THREAD must be a live thread.
 unsafe fn clear_pseudo_atomic_interrupted(thread: *mut c_void) {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if get_pseudo_atomic_atomic(thread) {
@@ -454,6 +468,8 @@ unsafe fn clear_pseudo_atomic_interrupted(thread: *mut c_void) {
 ///
 /// THREAD + OFFSET must be readable.
 unsafe fn field(thread: *const c_void, offset: usize) -> Lispobj {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+
     // SAFETY: per the contract.
     unsafe { (thread as *const u8).add(offset).cast::<Lispobj>().read() }
 }
@@ -498,6 +514,8 @@ pub unsafe extern "C" fn arch_clear_pseudo_atomic_interrupted(thread: *mut c_voi
 /// PC must point at writable code.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arch_install_breakpoint(pc: *mut c_void) -> c_uint {
+    debug_assert!(!pc.is_null(), "breakpoint address must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let result = (pc as *const u32).read_unaligned();
@@ -514,6 +532,8 @@ pub unsafe extern "C" fn arch_install_breakpoint(pc: *mut c_void) -> c_uint {
 /// PC must point at code, ORIG the value install returned.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arch_remove_breakpoint(pc: *mut c_void, orig_inst: c_uint) {
+    debug_assert!(!pc.is_null(), "breakpoint address must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         *(pc as *mut u8) = orig_inst as u8;
@@ -528,6 +548,8 @@ pub unsafe extern "C" fn arch_remove_breakpoint(pc: *mut c_void, orig_inst: c_ui
 /// CONTEXT must be a live signal context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arch_do_displaced_inst(context: *mut c_void, orig_inst: c_uint) {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let pc = crate::os_common::os_context_pc(context) as *mut c_void;
@@ -544,6 +566,8 @@ pub unsafe extern "C" fn arch_do_displaced_inst(context: *mut c_void, orig_inst:
 /// CONTEXT must be a live signal context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arch_handle_breakpoint(context: *mut c_void) {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let pc = crate::os_common::os_context_pc(context) - BREAKPOINT_WIDTH as usize;
@@ -559,6 +583,8 @@ pub unsafe extern "C" fn arch_handle_breakpoint(context: *mut c_void) {
 /// CONTEXT must be a live signal context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arch_handle_fun_end_breakpoint(context: *mut c_void) {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let pc = crate::os_common::os_context_pc(context) - BREAKPOINT_WIDTH as usize;
@@ -575,6 +601,8 @@ pub unsafe extern "C" fn arch_handle_fun_end_breakpoint(context: *mut c_void) {
 /// CONTEXT must be a live signal context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arch_handle_single_step_trap(context: *mut c_void, trap: c_int) {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         arch_skip_instruction(context);
@@ -590,6 +618,8 @@ pub unsafe extern "C" fn arch_handle_single_step_trap(context: *mut c_void, trap
 /// CONTEXT must be a live signal context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn restore_breakpoint_from_single_step(context: *mut c_void) {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         *os_context_flags_addr(context) &= !0x100;
@@ -619,6 +649,8 @@ pub unsafe extern "C" fn sigtrap_handler(
     _info: *mut c_void,
     context: *mut c_void,
 ) {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         if !single_stepping.is_null() {
@@ -646,6 +678,8 @@ pub unsafe extern "C" fn sigill_handler(
     _siginfo: *mut c_void,
     context: *mut c_void,
 ) {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let pc = crate::os_common::os_context_pc(context) as *mut u8;
@@ -687,6 +721,9 @@ pub unsafe extern "C" fn arch_write_linkage_table_entry(
     target_addr: *mut c_void,
     datap: c_int,
 ) {
+    debug_assert!(index >= 0, "linkage index must be non-negative");
+    debug_assert!(!target_addr.is_null(), "linkage target must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let entries_per_group: usize = 16;
@@ -795,6 +832,8 @@ pub unsafe extern "C" fn entrypoint_taggedptr(entrypoint: usize) -> Lispobj {
 ///
 /// The runtime is initialized.
 unsafe fn claim_index(qty: c_int) -> c_uint {
+    debug_assert!(qty > 0, "claim size must be positive");
+
     static mut WARNING_ISSUED: bool = false;
     // SAFETY: per the contract.
     unsafe {
@@ -822,6 +861,8 @@ unsafe fn claim_index(qty: c_int) -> c_uint {
 ///
 /// ADDR must be in dynamic or immobile space.
 unsafe fn vector_notice_pointer_store(addr: *mut Lispobj) {
+    debug_assert!(!addr.is_null(), "slot must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let card = (addr as usize >> GENCGC_CARD_SHIFT) & gc_card_table_mask;
@@ -864,6 +905,8 @@ unsafe fn instrumentp(
 ///
 /// The allocation profiler metadata vector must exist.
 unsafe fn record_pc(pc: *mut u8, index: u32, sizedp: bool) {
+    debug_assert!(!pc.is_null(), "pc must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let code = component_ptr_from_pc(pc as *mut c_char);
@@ -906,6 +949,8 @@ unsafe fn record_pc(pc: *mut u8, index: u32, sizedp: bool) {
 /// SP is a pointer into a call frame.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn allocation_tracker_counted(sp: *mut usize) {
+    debug_assert!(!sp.is_null(), "stack pointer must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let mut pc: *mut usize = core::ptr::null_mut();
@@ -948,6 +993,8 @@ pub unsafe extern "C" fn allocation_tracker_counted(sp: *mut usize) {
 /// SP is a pointer into a call frame.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn allocation_tracker_sized(sp: *mut usize) {
+    debug_assert!(!sp.is_null(), "stack pointer must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let mut pc: *mut usize = core::ptr::null_mut();
@@ -1011,6 +1058,10 @@ pub unsafe extern "C" fn call_into_lisp(
     args: *mut Lispobj,
     nargs: c_int,
 ) -> Lispobj {
+    debug_assert_ne!(fun, 0, "function must be non-null");
+    debug_assert!(nargs >= 0, "argument count must be non-negative");
+    debug_assert!(nargs == 0 || !args.is_null(), "argument vector must be non-null");
+
     // SAFETY: per the contract.
     unsafe { call_into_lisp_(fun, args, nargs, sb_current_thread()) }
 }
@@ -1026,6 +1077,10 @@ pub unsafe extern "C" fn call_into_lisp_first_time(
     args: *mut Lispobj,
     nargs: c_int,
 ) -> Lispobj {
+    debug_assert_ne!(fun, 0, "function must be non-null");
+    debug_assert!(nargs >= 0, "argument count must be non-negative");
+    debug_assert!(nargs == 0 || !args.is_null(), "argument vector must be non-null");
+
     // SAFETY: per the contract.
     unsafe { call_into_lisp_first_time_(fun, args, nargs, sb_current_thread()) }
 }
@@ -1095,6 +1150,8 @@ pub unsafe extern "C" fn futex_wait_allowing_gc(
     lock_word: *mut c_int,
     oldval: c_int,
 ) -> c_int {
+    debug_assert!(!lock_word.is_null(), "lock word must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let th = sb_current_thread();
@@ -1158,6 +1215,8 @@ pub unsafe extern "C" fn handle_tls_deref_trap(
     context: *mut c_void,
     addr: *mut c_void,
 ) -> c_int {
+    debug_assert!(!context.is_null(), "signal context must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let mut pc = crate::os_common::os_context_pc(context) as *mut u8;

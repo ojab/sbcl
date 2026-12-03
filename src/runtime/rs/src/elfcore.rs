@@ -98,6 +98,8 @@ unsafe fn add_string(
     current_size: *mut u32,
     str: *const core::ffi::c_char,
 ) -> u32 {
+    debug_assert!(!buffer.is_null() && !current_size.is_null() && !str.is_null(), "string table arguments must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let offset = *current_size;
@@ -122,6 +124,10 @@ unsafe fn add_string(
 ///
 /// F must be a stream open for writing, and DATA must hold NMEMB * SIZE bytes.
 unsafe fn put_section(f: *mut FILE, offset: libc::c_long, data: *mut c_void, size: c_int, nmemb: c_int) {
+    debug_assert!(!f.is_null(), "stream must be non-null");
+    debug_assert!(size >= 0 && nmemb >= 0, "section sizes must be non-negative");
+    debug_assert!(size == 0 || nmemb == 0 || !data.is_null(), "section data must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         libc::fseek(f, offset, libc::SEEK_SET);
@@ -137,6 +143,8 @@ unsafe fn put_section(f: *mut FILE, offset: libc::c_long, data: *mut c_void, siz
 /// FD must be open for reading.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn search_for_elf_core(fd: c_int) -> i64 {
+    debug_assert!(fd >= 0, "file descriptor must be valid");
+
     // SAFETY: per the contract.
     unsafe {
         let mut ehdr: Elf64Ehdr = core::mem::zeroed();
@@ -219,6 +227,8 @@ pub unsafe extern "C" fn apply_pie_relocs(
     dynamic_space_translation: libc::c_long,
     fd: c_int,
 ) -> c_int {
+    debug_assert!(fd >= 0, "file descriptor must be valid");
+
     // SAFETY: per the contract.
     unsafe {
         if dynamic_space_translation != 0 || LISP_REL_SECTION_SIZE == 0 {
@@ -264,6 +274,10 @@ pub unsafe extern "C" fn generate_elfcore_obj(
     symbol_names: *mut *mut core::ffi::c_char,
     symbol_count: c_int,
 ) {
+    debug_assert!(!filename.is_null() && !input_core.is_null(), "filename and core stream must be non-null");
+    debug_assert!(symbol_count >= 0, "symbol count must be non-negative");
+    debug_assert!(symbol_count == 0 || !symbol_names.is_null(), "symbol names must be non-null");
+
     // SAFETY: per the contract.
     unsafe {
         let word = core::mem::size_of::<Lispobj>();
@@ -471,6 +485,8 @@ pub unsafe extern "C" fn load_core_bytes(
     len: usize,
     is_readonly_space: c_int,
 ) -> *mut c_void {
+    debug_assert!(fd >= 0, "file descriptor must be valid");
+
     // SAFETY: per the contract.
     unsafe {
         // If mapping to an OS-chosen address, the assumption is that nothing
