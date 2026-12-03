@@ -33,9 +33,14 @@ use crate::offsets::{
     NUM_GENERATIONS, OFFSET_ALLOC_REGION__END_ADDR, OFFSET_ALLOC_REGION__FREE_POINTER,
     OFFSET_ALLOC_REGION__START_ADDR, OFFSET_EXTRA_THREAD_DATA__CONS_PAGE_HINT,
     OFFSET_EXTRA_THREAD_DATA__MIXED_PAGE_HINT, OFFSET_EXTRA_THREAD_DATA__SIGCONTEXTS,
-    OFFSET_GENERATION__BYTES_ALLOCATED, OFFSET_SIMPLE_FUN__INSTS,
+    OFFSET_GENERATION__BYTES_ALLOCATED,
+    OFFSET_GENERATION__CUM_SUM_BYTES_ALLOCATED, OFFSET_GENERATION__GC_TRIGGER,
+    OFFSET_GENERATION__MINIMUM_AGE_BEFORE_GC, OFFSET_GENERATION__NUM_GC,
+    OFFSET_GENERATION__NUMBER_OF_GCS_BEFORE_PROMOTION, OFFSET_SIMPLE_FUN__INSTS,
     OFFSET_SIMPLE_FUN__SELF, OFFSET_THREAD__BINDING_STACK_START,
     OFFSET_THREAD__CONTROL_STACK_END, OFFSET_THREAD__CONTROL_STACK_START,
+    OFFSET_THREAD__NEXT, OFFSET_THREAD__STATE_WORD,
+    OFFSET_THREAD_STATE_WORD__CONTROL_STACK_GUARD_PAGE_PROTECTED,
     FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX, REG_SP,
     OFFSET_CODE__DEBUG_INFO, OFFSET_PAGE__GEN, OFFSET_PAGE__SCAN_START_OFFSET_,
     OFFSET_PAGE__TYPE, OFFSET_PAGE__WORDS_USED, OPEN_REGION_PAGE_FLAG, PAGE_TYPE_BOXED, PAGE_TYPE_CODE,
@@ -93,6 +98,19 @@ unsafe extern "C" {
     static mut gencgc_verbose: c_int;
     static mut widetag_names: [*const core::ffi::c_char; 64];
     static mut save_lisp_gc_iteration: c_int;
+    static mut n_lisp_gcs: c_int;
+    static mut small_generation_limit: c_char;
+    static mut pre_verify_gen_0: c_int;
+    static mut dynamic_space_size: usize;
+    static mut bytes_consed_between_gcs: usize;
+    static mut auto_gc_trigger: usize;
+    static mut large_allocation: usize;
+    static mut finalizer_thread_runflag: c_int;
+    fn garbage_collect_generation(
+        generation: c_char,
+        raise: c_int,
+        stackptr: *mut c_void,
+    );
 }
 
 #[repr(C)]
@@ -3170,6 +3188,389 @@ pub unsafe extern "C" fn conservative_stack_scan(
     unsafe { visit_thread_stack_ranges(th, esp as *mut c_void) };
 }
 
+
+
+unsafe fn generation_field(generation: c_char, offset: usize) -> *mut u8 {
+    debug_assert!(
+        generation >= 0 && (generation as usize) < NUM_GENERATIONS,
+        "generation {generation} out of range"
+    );
+    unsafe {
+        core::ptr::addr_of_mut!(generations)
+            .cast::<u8>()
+            .add(generation as usize * SIZEOF_GENERATION + offset)
+    }
+}
+
+unsafe fn generation_num_gc(generation: c_char) -> c_int {
+    unsafe { generation_field(generation, OFFSET_GENERATION__NUM_GC).cast::<c_int>().read() }
+}
+
+unsafe fn generation_bytes_allocated_value(generation: c_char) -> usize {
+    unsafe {
+        generation_field(generation, OFFSET_GENERATION__BYTES_ALLOCATED)
+            .cast::<usize>()
+            .read()
+    }
+}
+
+unsafe fn generation_gc_trigger(generation: c_char) -> usize {
+    unsafe {
+        generation_field(generation, OFFSET_GENERATION__GC_TRIGGER)
+            .cast::<usize>()
+            .read()
+    }
+}
+
+unsafe fn generation_cum_sum(generation: c_char) -> *mut usize {
+    unsafe {
+        generation_field(generation, OFFSET_GENERATION__CUM_SUM_BYTES_ALLOCATED)
+            .cast::<usize>()
+    }
+}
+
+unsafe fn generation_minimum_age(generation: c_char) -> f64 {
+    unsafe {
+        generation_field(generation, OFFSET_GENERATION__MINIMUM_AGE_BEFORE_GC)
+            .cast::<f64>()
+            .read()
+    }
+}
+
+unsafe fn generation_gcs_before_promotion(generation: c_char) -> c_int {
+    unsafe {
+        generation_field(generation, OFFSET_GENERATION__NUMBER_OF_GCS_BEFORE_PROMOTION)
+            .cast::<c_int>()
+            .read()
+    }
+}
+
+fn find_next_free_page() -> c_int {
+    let mut last_page = -1;
+    let mut i = 0;
+    while i < unsafe { next_free_page } {
+        if unsafe { page_words_used(i) } != 0 {
+            last_page = i;
+        }
+        i += 1;
+    }
+    last_page + 1
+}
+
+/// Initialize the GC's global data structures.
+///
+/// # Safety
+///
+/// Called once during runtime startup.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_init() {
+    unsafe {
+        crate::hopscotch::hopscotch_create(
+            core::ptr::addr_of_mut!(pinned_objects),
+            crate::hopscotch::HOPSCOTCH_HASH_FUN_DEFAULT,
+            0,
+            32,
+            0,
+        );
+    }
+}
+
+/// A memory fault outside dynamic space is not ours to handle.
+///
+/// # Safety
+///
+/// ADDR may be any address.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn unhandled_sigmemoryfault(_addr: *mut c_void) {}
+
+/// Handle a write-protect fault in dynamic space.
+///
+/// # Safety
+///
+/// CONTEXT must be a signal context belonging to this thread.
+#[cfg(lisp_feature_soft_card_marks)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gencgc_handle_wp_violation(
+    context: *mut c_void,
+    fault_addr: *mut c_void,
+) -> c_int {
+    let page_index = crate::gc_common::find_page_index(fault_addr);
+    if page_index == -1 {
+        unsafe { unhandled_sigmemoryfault(fault_addr) };
+        return 0;
+    }
+
+    debug_assert!(!context.is_null(), "fault context must be non-null");
+    unsafe { crate::interrupt::fake_foreign_function_call(context) };
+    unsafe extern "C" {
+        fn lose(fmt: *const core::ffi::c_char, ...) -> !;
+    }
+    // SAFETY: the message's single format directive matches the argument.
+    unsafe { lose(c"misuse of mprotect() on dynamic space @ %p".as_ptr(), fault_addr) }
+}
+
+unsafe fn thread_state_guard_page_protected(th: *mut c_void) -> u8 {
+    unsafe {
+        (th as *const u8)
+            .add(
+                OFFSET_THREAD__STATE_WORD
+                    + OFFSET_THREAD_STATE_WORD__CONTROL_STACK_GUARD_PAGE_PROTECTED,
+            )
+            .read()
+    }
+}
+
+unsafe fn ensure_code_region_closed() {
+    let region = core::ptr::addr_of_mut!(gc_alloc_region[3]);
+    if unsafe { (*region).start_addr }.is_null() {
+        return;
+    }
+    unsafe { gc_close_region(region.cast(), PAGE_TYPE_CODE as c_int) };
+}
+
+/// Collect all generations newer than LAST_GEN.
+///
+/// # Safety
+///
+/// Must be called with the world stopped and all allocation regions closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn collect_garbage(last_gen: c_char) {
+    debug_assert!(
+        last_gen >= 0 && last_gen as c_int <= 1 + PSEUDO_STATIC_GENERATION as c_int,
+        "last_gen out of range"
+    );
+    unsafe { n_lisp_gcs += 1 };
+    let mut last_gen = last_gen;
+    let mut gc_mark_only = false;
+
+    unsafe { crate::alloc::log_generation_stats(crate::alloc::gc_logfile, c"=== GC Start ===".as_ptr().cast_mut()) };
+    unsafe { gc_active_p = true };
+
+    if last_gen as c_int == 1 + PSEUDO_STATIC_GENERATION as c_int {
+        // Pseudo-static space undergoes a non-moving collection.
+        last_gen = PSEUDO_STATIC_GENERATION as c_char;
+        gc_mark_only = true;
+    } else if last_gen as c_int > 1 + PSEUDO_STATIC_GENERATION as c_int {
+        last_gen = 0;
+    }
+
+    // Flush per-thread allocation regions, updating the page table.
+    let mut th = crate::globals::all_threads;
+    while !th.is_null() {
+        unsafe { crate::alloc::gc_close_thread_regions(th, 0) };
+        th = unsafe { (th as *const u8).add(OFFSET_THREAD__NEXT).cast::<*mut c_void>().read() };
+    }
+
+    let current = unsafe { sb_current_thread() };
+    if !current.is_null() && unsafe { thread_state_guard_page_protected(current) } == 0 {
+        unsafe { crate::os_common::protect_control_stack_return_guard_page(0, current) };
+    }
+
+    unsafe { ensure_code_region_closed() };
+    if unsafe { gencgc_verbose } > 2 {
+        libc::fprintf(
+            crate::os_common::sb_stderr(),
+            c"[%d] BEGIN gc(%d)\n".as_ptr(),
+            unsafe { n_lisp_gcs },
+            last_gen as c_int,
+        );
+    }
+
+    // Unprotect the in-use immobile fixedobj range; scavenging may write it.
+    if unsafe { crate::globals::FIXEDOBJ_SPACE_START } != 0 {
+        let start = crate::globals::FIXEDOBJ_SPACE_START;
+        let end = unsafe { crate::globals::fixedobj_free_pointer } as usize;
+        if end > start {
+            unsafe {
+                crate::os_common::os_protect(
+                    start as *mut c_void,
+                    end - start,
+                    crate::offsets::OS_VM_PROT_ALL as c_int,
+                )
+            };
+        }
+    }
+
+    let approx = (&last_gen as *const c_char as usize) & !(N_WORD_BYTES - 1);
+    let approx = approx as *mut c_void;
+    if unsafe { pre_verify_gen_0 } != 0 {
+        unsafe { crate::gc_common::hexdump_and_verify_heap(approx.cast(), VERIFY_PRE_GC) };
+    }
+    if unsafe { gencgc_verbose } > 1 {
+        libc::fprintf(crate::os_common::sb_stderr(), c"Pre-GC:\n".as_ptr());
+        unsafe { crate::alloc::print_generation_stats() };
+    }
+
+    let tree_slot = (crate::globals::STATIC_SPACE_START
+        + crate::offsets::DYNSPACE_CODEBLOB_TREE_VALUE_OFFSET)
+        as *mut Lispobj;
+    unsafe {
+        dynspace_codeblob_tree_snapshot = *tree_slot;
+        *tree_slot = nil();
+    }
+    unsafe { crate::gc_common::scrub_control_stacks() };
+
+    let initial_nfp = unsafe { next_free_page };
+    if gc_mark_only {
+        unsafe { garbage_collect_generation(PSEUDO_STATIC_GENERATION as c_char, 0, approx) };
+    } else {
+        let mut generation: c_char = 0;
+        let mut raise: c_int;
+        let mut more: c_int = 0;
+
+        loop {
+            if more != 0 || generation >= unsafe { gencgc_oldest_gen_to_gc } {
+                raise = 0;
+                more = 0;
+            } else {
+                raise = (generation < last_gen
+                    || unsafe { generation_num_gc(generation) } >= unsafe {
+                        generation_gcs_before_promotion(generation)
+                    }) as c_int;
+                if raise == 0 && generation == last_gen {
+                    more = (2 * unsafe { large_allocation }
+                        >= unsafe { dynamic_space_size - bytes_allocated })
+                        as c_int;
+                    raise = more;
+                }
+            }
+
+            if raise == 1 {
+                let cum = unsafe { generation_cum_sum(generation + 1) };
+                unsafe {
+                    *cum += generation_bytes_allocated_value(generation + 1);
+                }
+            }
+
+            unsafe { garbage_collect_generation(generation, raise, approx) };
+            unsafe { *generation_cum_sum(generation) = 0 };
+
+            if unsafe { gencgc_verbose } > 1 {
+                libc::fprintf(
+                    crate::os_common::sb_stderr(),
+                    c"Post-GC(gen=%d):\n".as_ptr(),
+                    generation as c_int,
+                );
+                unsafe { crate::alloc::print_generation_stats() };
+            }
+
+            generation += 1;
+            let again = generation <= unsafe { gencgc_oldest_gen_to_gc }
+                && (generation < last_gen
+                    || more != 0
+                    || (raise != 0
+                        && unsafe { generation_bytes_allocated_value(generation) }
+                            > unsafe { generation_gc_trigger(generation) }
+                        && unsafe { crate::alloc::generation_average_age(generation as u8) }
+                            > unsafe { generation_minimum_age(generation) }));
+            if !again {
+                break;
+            }
+        }
+
+        let gen_to_wp = if raise != 0 { generation } else { generation - 1 };
+        if gen_to_wp > 0 {
+            let mut i = 0;
+            while i < gen_to_wp {
+                if unsafe { generation_bytes_allocated_value(i) } != 0 {
+                    lose(b"trying to write-protect a nonempty generation\0");
+                }
+                i += 1;
+            }
+            unsafe { write_protect_generation_pages(gen_to_wp) };
+        }
+
+        // Turn sticky card marks back into ordinary marks.
+        let mut page = 0;
+        while page < unsafe { next_free_page } {
+            let mut card = unsafe { crate::gc_common::page_to_card_index(page as usize) };
+            let mut j = 0;
+            while j < CARDS_PER_PAGE {
+                let mark = unsafe { gc_card_mark.add(card) };
+                if unsafe { *mark } == STICKY_MARK {
+                    unsafe { *mark = CARD_MARKED };
+                }
+                card += 1;
+                j += 1;
+            }
+            page += 1;
+        }
+
+        // Remember the high-water mark before compressing the page range.
+        if unsafe { next_free_page } > HIGH_WATER_MARK {
+            HIGH_WATER_MARK = unsafe { next_free_page };
+        }
+        unsafe { next_free_page = find_next_free_page() };
+
+        let space = unsafe { dynamic_space_size - bytes_allocated };
+        unsafe {
+            auto_gc_trigger = bytes_allocated
+                + if bytes_consed_between_gcs <= space {
+                    bytes_consed_between_gcs
+                } else {
+                    space / 2
+                };
+        }
+
+        if unsafe { gencgc_verbose } != 0 {
+            let mut buf = [0i8; 64];
+            let n = unsafe {
+                libc::snprintf(
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    c"Next gc when %zu bytes have been consed\n".as_ptr(),
+                    auto_gc_trigger,
+                )
+            };
+            if n > 0 {
+                unsafe { libc::write(2, buf.as_ptr().cast(), n as usize) };
+            }
+        }
+
+        if generation > unsafe { small_generation_limit } {
+            if unsafe { next_free_page } > HIGH_WATER_MARK {
+                HIGH_WATER_MARK = unsafe { next_free_page };
+            }
+            unsafe { crate::gc_common::remap_free_pages(0, HIGH_WATER_MARK) };
+            HIGH_WATER_MARK = 0;
+        }
+
+        unsafe { large_allocation = 0 };
+    }
+
+    unsafe { crate::immobile_space::write_protect_immobile_space() };
+
+    if !current.is_null() && unsafe { thread_state_guard_page_protected(current) } == 0 {
+        unsafe { crate::os_common::protect_control_stack_return_guard_page(1, current) };
+    }
+
+    unsafe { gc_active_p = false };
+    unsafe {
+        crate::alloc::log_generation_stats(
+            crate::alloc::gc_logfile,
+            c"=== GC End ===".as_ptr().cast_mut(),
+        )
+    };
+
+    if unsafe { finalizer_thread_runflag } != 0 {
+        let newval = unsafe { finalizer_thread_runflag }.wrapping_add(1);
+        unsafe { finalizer_thread_runflag = if newval != 0 { newval } else { 1 } };
+    }
+
+    let max_nfp = core::cmp::max(initial_nfp, unsafe { next_free_page });
+    if max_nfp > 0 {
+        unsafe { core::ptr::write_bytes(gc_page_pins, 0, max_nfp as usize) };
+    }
+    unsafe { crate::gc_common::sweep_linkage_space() };
+    unsafe {
+        from_space = -1;
+        new_space = 0;
+    }
+}
+
+static mut HIGH_WATER_MARK: c_int = 0;
+
+const VERIFY_PRE_GC: c_int = 1 << 5;
 
 const LATERBLOCKSIZE: usize = 50000;
 
