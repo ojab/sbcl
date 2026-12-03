@@ -24,7 +24,7 @@ use crate::genesis::{
     FUNCALLABLE_INSTANCE_WIDETAG, FUN_POINTER_LOWTAG, GENCGC_CARD_BYTES, GENCGC_PAGE_BYTES,
     GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT, HIGHEST_NORMAL_GENERATION,
     LIST_POINTER_LOWTAG, LOWTAG_MASK, OTHER_IMMEDIATE_0_LOWTAG, OTHER_POINTER_LOWTAG,
-    SIMPLE_VECTOR_WIDETAG, WIDETAG_MASK,
+    PSEUDO_STATIC_GENERATION, SIMPLE_VECTOR_WIDETAG, WIDETAG_MASK,
 };
 use crate::offsets::{
     FREE_PAGE_FLAG, GENCGC_PAGE_WORDS, LARGE_OBJECT_SIZE, MAX_CONSES_PER_PAGE,
@@ -34,8 +34,8 @@ use crate::offsets::{
     OFFSET_PAGE__GEN, OFFSET_PAGE__SCAN_START_OFFSET_, OFFSET_PAGE__TYPE,
     OFFSET_PAGE__WORDS_USED, OPEN_REGION_PAGE_FLAG, PAGE_TYPE_BOXED, PAGE_TYPE_CODE,
     PAGE_TYPE_CONS, PAGE_TYPE_MASK, PAGE_TYPE_MIXED, PAGE_TYPE_SMALL_MIXED,
-    PAGE_TYPE_UNBOXED, PAGE_WORDS_USED_MASK, SINGLE_OBJECT_FLAG, SIZEOF_GENERATION,
-    SIZEOF_PAGE, WORD_SHIFT,
+    PAGE_TYPE_UNBOXED, PAGE_WORDS_USED_MASK, SCRATCH_GENERATION, SINGLE_OBJECT_FLAG,
+    SIZEOF_GENERATION, SIZEOF_PAGE, WORD_SHIFT,
 };
 use crate::gc_common::{gc_search_space3, page_address};
 use crate::support::{
@@ -75,6 +75,7 @@ unsafe extern "C" {
     static mut gc_card_table_mask: isize;
     static mut from_space: c_char;
     static mut new_space: c_char;
+    static mut conservative_stack: bool;
 }
 
 #[repr(C)]
@@ -130,6 +131,11 @@ struct NewArea {
     offset: usize,
     size: usize,
 }
+
+static mut NEW_AREAS_1: [NewArea; NUM_NEW_AREAS] =
+    [NewArea { page: 0, offset: 0, size: 0 }; NUM_NEW_AREAS];
+static mut NEW_AREAS_2: [NewArea; NUM_NEW_AREAS] =
+    [NewArea { page: 0, offset: 0, size: 0 }; NUM_NEW_AREAS];
 
 #[unsafe(no_mangle)]
 static mut new_areas: *mut NewArea = core::ptr::null_mut();
@@ -1643,6 +1649,185 @@ pub unsafe extern "C" fn move_pinned_pages_to_newspace() {
             }
         }
         i += 1;
+    }
+}
+
+#[inline]
+unsafe fn page_boxed_p(page: c_int) -> bool {
+    // Ignore SINGLE_OBJECT_FLAG and OPEN_REGION_PAGE_FLAG, as the C helper does.
+    unsafe { page_type_of(page) as c_int & PAGE_TYPE_MASK as c_int > 1 }
+}
+
+unsafe fn assign_page_card_marks(page: c_int, value: u8) {
+    let card = unsafe { crate::gc_common::page_to_card_index(page as usize) };
+    let ncards = (GENCGC_PAGE_BYTES / GENCGC_CARD_BYTES) as usize;
+    unsafe { core::ptr::write_bytes(gc_card_mark.add(card), value, ncards) };
+}
+
+/// Full scan of one newspace generation.
+///
+/// # Safety
+///
+/// Called while the page table describes a scavengeable newspace generation.
+unsafe fn newspace_full_scavenge(generation: c_char) {
+    let mut i = 0;
+    while i < unsafe { next_free_page } {
+        unsafe {
+            if page_gen(i) == generation
+                && page_boxed_p(i)
+                && page_words_used(i) != 0
+                && crate::gc_common::cardseq_any_marked(
+                    crate::gc_common::page_to_card_index(i as usize),
+                )
+            {
+                let mut last_page = i;
+                while !page_ends_contiguous_block_p(last_page, generation) {
+                    last_page += 1;
+                }
+                record_new_regions_below = 1 + last_page;
+                crate::gc_common::heap_scavenge(
+                    page_scan_start(i).cast(),
+                    page_address(last_page)
+                        .cast::<Lispobj>()
+                        .add(page_words_used(last_page)),
+                );
+                i = last_page;
+            }
+        }
+        i += 1;
+    }
+    unsafe { record_new_regions_below = 1 + page_table_pages };
+}
+
+/// Scavenge a newspace generation to a fixed point.
+///
+/// # Safety
+///
+/// Called during collection with all collector regions closed and the page
+/// table in a consistent state.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scavenge_newspace(generation: c_char) {
+    unsafe { gc_close_collector_regions(0) };
+    debug_assert_eq!(unsafe { new_areas_index }, 0);
+    unsafe {
+        new_areas = core::ptr::addr_of_mut!(NEW_AREAS_1).cast();
+        new_unboxed_areas = 0;
+        newspace_full_scavenge(generation);
+        gc_close_collector_regions(0);
+    }
+
+    loop {
+        unsafe {
+            if new_areas_index == 0
+                && new_unboxed_areas == 0
+                && crate::immobile_space::immobile_worklist_is_empty() != 0
+            {
+                if !crate::gc_common::test_weak_triggers(None, None) {
+                    break;
+                }
+                gc_close_collector_regions(0);
+                if new_areas_index == 0
+                    && crate::immobile_space::immobile_worklist_is_empty() != 0
+                {
+                    if new_unboxed_areas != 0 {
+                        new_unboxed_areas = 0;
+                        continue;
+                    }
+                    break;
+                }
+            }
+
+            let previous_new_areas = new_areas;
+            let previous_new_areas_index = new_areas_index;
+            if new_areas_index > new_areas_index_hwm {
+                new_areas_index_hwm = new_areas_index;
+            }
+
+            new_areas = if new_areas == core::ptr::addr_of_mut!(NEW_AREAS_1).cast() {
+                core::ptr::addr_of_mut!(NEW_AREAS_2).cast()
+            } else {
+                core::ptr::addr_of_mut!(NEW_AREAS_1).cast()
+            };
+            new_areas_index = 0;
+            new_unboxed_areas = 0;
+
+            crate::immobile_space::drain_immobile_space_worklist();
+            if previous_new_areas_index >= NUM_NEW_AREAS as c_int {
+                newspace_full_scavenge(generation);
+            } else {
+                let mut area = 0;
+                while area < previous_new_areas_index {
+                    let entry = *previous_new_areas.add(area as usize);
+                    debug_assert_eq!(entry.size % (2 * N_WORD_BYTES), 0);
+                    let start = page_address(entry.page).add(entry.offset);
+                    crate::gc_common::heap_scavenge(
+                        start.cast(),
+                        start.add(entry.size).cast(),
+                    );
+                    area += 1;
+                }
+            }
+            gc_close_collector_regions(0);
+        }
+    }
+
+    unsafe {
+        record_new_regions_below = 0;
+        new_areas = core::ptr::null_mut();
+        new_areas_index = 0;
+    }
+}
+
+/// Remove write protection from all from_space pages.
+///
+/// # Safety
+///
+/// Called at the start of collection, before newspace scavenging.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn unprotect_oldspace() {
+    unsafe {
+        if conservative_stack && from_space == 0 {
+            return;
+        }
+        let mut page = 0;
+        while page < next_free_page {
+            if page_words_used(page) != 0 && page_gen(page) == from_space {
+                assign_page_card_marks(page, 0); // CARD_MARKED
+            }
+            page += 1;
+        }
+    }
+}
+
+/// Write-protect the boxed pages of a generation.
+///
+/// # Safety
+///
+/// GENERATION is a real generation other than zero, scratch, or
+/// pseudo-static.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn write_protect_generation_pages(generation: c_char) {
+    debug_assert!(generation != 0);
+    debug_assert!(generation as c_int != SCRATCH_GENERATION as c_int);
+    debug_assert!(generation as c_int != PSEUDO_STATIC_GENERATION as c_int);
+    let mut page = 0;
+    while page < unsafe { next_free_page } {
+        unsafe {
+            if page_gen(page) == generation
+                && page_boxed_p(page)
+                && page_words_used(page) != 0
+            {
+                let card = crate::gc_common::page_to_card_index(page as usize);
+                let ncards = (GENCGC_PAGE_BYTES / GENCGC_CARD_BYTES) as usize;
+                for offset in 0..ncards {
+                    let mark = gc_card_mark.add(card + offset);
+                    if *mark != 2 {
+                        *mark = 0xff;
+                    }
+                }
+            }
+        }
+        page += 1;
     }
 }
 
