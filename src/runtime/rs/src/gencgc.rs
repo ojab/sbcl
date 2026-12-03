@@ -145,6 +145,11 @@ unsafe fn release_free_pages_lock() {
 
 #[inline]
 unsafe fn page_ptr(page: c_int) -> *mut u8 {
+    debug_assert!(
+        page >= 0 && page <= unsafe { page_table_pages },
+        "page index {page} outside [0, {}]",
+        unsafe { page_table_pages }
+    );
     unsafe { page_table.add(page as usize * SIZEOF_PAGE) }
 }
 
@@ -174,6 +179,8 @@ unsafe fn page_bytes_used(page: c_int) -> usize {
 }
 
 unsafe fn set_page_bytes_used(page: c_int, value: usize) {
+    debug_assert!(value <= GENCGC_PAGE_BYTES as usize, "bytes used exceeds a page");
+    debug_assert_eq!(value & (N_WORD_BYTES - 1), 0, "bytes used must be word-aligned");
     let slot = unsafe { page_ptr(page).add(OFFSET_PAGE__WORDS_USED).cast::<u16>() };
     let old = unsafe { slot.read_unaligned() };
     let mask = PAGE_WORDS_USED_MASK as u16;
@@ -269,6 +276,10 @@ unsafe fn set_region_free(region: *mut u8, value: *mut c_void) {
 }
 
 unsafe fn add_generation_bytes(generation: c_char, bytes: usize) {
+    debug_assert!(
+        generation >= 0 && (generation as usize) < NUM_GENERATIONS,
+        "generation {generation} out of range"
+    );
     let base = core::ptr::addr_of_mut!(generations).cast::<u8>();
     let slot = unsafe {
         base.add(generation as usize * SIZEOF_GENERATION + OFFSET_GENERATION__BYTES_ALLOCATED)
@@ -279,6 +290,10 @@ unsafe fn add_generation_bytes(generation: c_char, bytes: usize) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reset_page_flags(page: c_int) {
+    debug_assert!(
+        page >= 0 && page < unsafe { page_table_pages },
+        "reset_page_flags({page}) outside the page table"
+    );
     unsafe {
         page_ptr(page).add(OFFSET_PAGE__SCAN_START_OFFSET_).cast::<u32>().write_unaligned(0);
         set_page_type(page, FREE_PAGE_FLAG as u8);
@@ -298,7 +313,7 @@ pub unsafe extern "C" fn ext_find_page_index(addr: *mut c_void) -> c_int {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn get_alloc_start_page(page_type: u32) -> c_int {
-    debug_assert!(page_type <= 7, "bad page type");
+    debug_assert!(page_type <= 7, "bad page type {page_type}");
     if page_type > 7 {
         lose(b"bad page_type\\0");
     }
@@ -326,7 +341,8 @@ pub unsafe extern "C" fn get_alloc_start_page(page_type: u32) -> c_int {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn set_alloc_start_page(page_type: u32, page: c_int) {
-    debug_assert!(page_type <= 7, "bad page type");
+    debug_assert!(page_type <= 7, "bad page type {page_type}");
+    debug_assert!(page >= 0, "negative page index {page}");
     if page_type > 7 {
         lose(b"bad page_type\\0");
     }
@@ -355,6 +371,12 @@ unsafe fn page_extensible_p(index: c_int, generation: c_char, page_type: c_int) 
 }
 
 unsafe fn find_single_page(page_type: c_int, nbytes: isize, generation: c_char) -> c_int {
+    debug_assert!(page_type == PAGE_TYPE_CONS_U32 || page_type == PAGE_TYPE_SMALL_MIXED_U32);
+    debug_assert!(nbytes >= 0, "negative allocation size");
+    debug_assert!(
+        generation >= 0 && (generation as usize) < NUM_GENERATIONS,
+        "generation {generation} out of range"
+    );
     let mut page = unsafe { ALLOC_START_PAGES[page_type as usize] };
     let usage_allowance = if page_type == PAGE_TYPE_CONS_U32 {
         debug_assert!(nbytes <= crate::offsets::CONS_PAGE_USABLE_BYTES as isize);
@@ -399,6 +421,15 @@ pub unsafe extern "C" fn gc_alloc_new_region(
     alloc_region: *mut u8,
     unlock: c_int,
 ) -> *mut c_void {
+    debug_assert!(nbytes >= 0, "negative allocation size");
+    debug_assert!(page_type > 0 && page_type <= 7, "invalid page type {page_type}");
+    debug_assert!(!alloc_region.is_null(), "null allocation region");
+    debug_assert_eq!(
+        alloc_region as usize % core::mem::align_of::<AllocRegion>(),
+        0,
+        "misaligned allocation region"
+    );
+    debug_assert!(unlock == 0 || unlock == 1, "unlock must be a boolean");
     debug_assert!(unsafe { region_start(alloc_region).is_null() }, "region must be closed");
     if page_type == PAGE_TYPE_CONS_U32 || page_type == PAGE_TYPE_SMALL_MIXED_U32 {
         debug_assert!(unlock == 0, "single-page region must not unlock");
@@ -489,6 +520,8 @@ fn npage_bytes(npages: c_int) -> usize {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn add_new_area(first_page: c_int, offset: usize, size: usize) {
+    debug_assert!(first_page >= 0, "negative page index");
+    debug_assert!(offset <= GENCGC_PAGE_BYTES as usize, "area offset exceeds a page");
     if first_page >= unsafe { record_new_regions_below } {
         return;
     }
@@ -520,7 +553,16 @@ pub unsafe extern "C" fn add_new_area(first_page: c_int, offset: usize, size: us
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_close_region(alloc_region: *mut u8, page_type: c_int) { {
+    debug_assert!(!alloc_region.is_null(), "null allocation region");
+    debug_assert_eq!(
+        alloc_region as usize % core::mem::align_of::<AllocRegion>(),
+        0,
+        "misaligned allocation region"
+    );
+    debug_assert!(page_type > 0 && page_type <= 7, "invalid page type {page_type}");
+    debug_assert!(!region_start(alloc_region).is_null(), "region is already closed");
     let first_page = { crate::gc_common::find_page_index(region_start(alloc_region)) };
+    debug_assert!(first_page >= 0, "region start is outside dynamic space");
     let mut type_ = { page_type_of(first_page) as c_int };
     debug_assert!(type_ & OPEN_REGION_FLAG != 0);
     let page_base = { page_address(first_page) };
@@ -600,6 +642,8 @@ pub unsafe extern "C" fn gc_close_region(alloc_region: *mut u8, page_type: c_int
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_alloc_large(nbytes: isize, page_type: c_int) -> *mut c_void {
+    debug_assert!(nbytes >= 0, "negative allocation size");
+    debug_assert!(page_type > 0 && page_type <= 7, "invalid page type {page_type}");
     let mut page_type = page_type;
     if page_type == PAGE_TYPE_BOXED_U32 || page_type == PAGE_TYPE_SMALL_MIXED_U32 {
         page_type = PAGE_TYPE_MIXED_U32;
@@ -667,7 +711,16 @@ pub unsafe extern "C" fn gc_find_freeish_pages(
     page_type: c_int,
     generation: c_char,
 ) -> c_int {
-    debug_assert!(nbytes >= 0);
+    debug_assert!(!restart_page_ptr.is_null(), "null restart page pointer");
+    debug_assert!(nbytes >= 0, "negative allocation size");
+    debug_assert!(
+        page_type & !(SINGLE_OBJECT_FLAG as c_int | PAGE_TYPE_MASK as c_int) == 0,
+        "invalid page type flags {page_type}"
+    );
+    debug_assert!(
+        generation >= 0 && (generation as usize) < NUM_GENERATIONS,
+        "generation {generation} out of range"
+    );
     let mut most_bytes_found_from = 0;
     let mut most_bytes_found_to = 0;
     let mut first_page = unsafe { *restart_page_ptr };
@@ -733,6 +786,9 @@ pub unsafe extern "C" fn gc_find_freeish_pages(
 }
 
 unsafe fn new_region(region: *mut u8, nbytes: isize, page_type: c_int) -> *mut c_void {
+    debug_assert!(!region.is_null(), "null allocation region");
+    debug_assert!(nbytes >= 0, "negative allocation size");
+    debug_assert!(page_type > 0 && page_type <= 7, "invalid page type {page_type}");
     if !unsafe { region_start(region) }.is_null() {
         unsafe { gc_close_region(region, page_type) };
     }
@@ -758,6 +814,9 @@ pub unsafe extern "C" fn collector_alloc_fallback(
     nbytes: isize,
     page_type: c_int,
 ) -> *mut c_void {
+    debug_assert!(!region.is_null(), "null allocation region");
+    debug_assert!(nbytes >= 0, "negative allocation size");
+    debug_assert!(page_type > 0 && page_type <= 7, "invalid page type {page_type}");
     if nbytes >= LARGE_OBJECT_SIZE as isize {
         return unsafe { gc_alloc_large(nbytes, page_type) };
     }
