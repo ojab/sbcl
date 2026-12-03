@@ -28,6 +28,7 @@
 use core::ffi::{c_char, c_int, c_long, c_uint, c_void};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::gencgc::lisp_alloc;
 use crate::genesis::{
     CODE_HEADER_WIDETAG, LIST_POINTER_LOWTAG, LOWTAG_MASK, OTHER_POINTER_LOWTAG,
     SIMPLE_VECTOR_WIDETAG,
@@ -151,13 +152,6 @@ unsafe extern "C" {
     fn sb_binding_stack_size() -> usize;
     fn sb_alien_stack_size() -> usize;
     fn sb_alt_stack_size() -> usize;
-    fn lisp_alloc(
-        flags: c_int,
-        region: *mut c_void,
-        nbytes: isize,
-        page_type: c_int,
-        thread: *mut c_void,
-    ) -> *mut c_void;
     fn gc_close_region(region: *mut c_void, page_type: c_int);
     fn deposit_filler(from: *mut c_char, to: *mut c_char);
     fn acquire_gc_page_table_lock();

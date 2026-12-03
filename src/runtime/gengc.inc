@@ -4,6 +4,7 @@
 size_t bytes_allocated = 0;
 size_t auto_gc_trigger = 0;
 
+#ifndef SBCL_RUST_RUNTIME
 static void trigger_gc(__attribute__((unused)) struct thread* thread)
 {
         /* Don't flood the system with interrupts if the need to gc is
@@ -28,6 +29,7 @@ static void trigger_gc(__attribute__((unused)) struct thread* thread)
             }
         }
 }
+#endif /* !SBCL_RUST_RUNTIME */
 
 #if !GENCGC_IS_PRECISE && !defined(SBCL_RUST_RUNTIME)
 static void NO_SANITIZE_ADDRESS NO_SANITIZE_MEMORY
@@ -127,6 +129,7 @@ void gc_show_pte(lispobj obj, FILE* f)
     fprintf(f, "not in GC'ed space\n");
 }
 
+#ifndef SBCL_RUST_RUNTIME
 static uword_t verify_range(lispobj* start, lispobj* end, void* arg);
 static int verify(lispobj start, lispobj* end, struct verify_state* state, int flags)
 {
@@ -346,3 +349,4 @@ static __attribute__((unused)) bool acceptable_filler_cons_p(lispobj* where)
     if (where[0] == (uword_t)-1 && where[1] == 0) return 1;
     return 0;
 }
+#endif /* !SBCL_RUST_RUNTIME */

@@ -20,12 +20,14 @@
 use core::ffi::{c_char, c_int, c_void};
 
 use crate::genesis::{
-    BIGNUM_WIDETAG, CODE_HEADER_WIDETAG, COMPLEX_BASE_STRING_WIDETAG, CONS_SIZE, FILLER_WIDETAG,
-    FDEFN_WIDETAG, FUNCALLABLE_INSTANCE_WIDETAG, FUN_POINTER_LOWTAG, GENCGC_CARD_BYTES,
+    BIGNUM_WIDETAG, CHARACTER_WIDETAG, CLOSURE_WIDETAG, CODE_HEADER_WIDETAG,
+    COMPLEX_BASE_STRING_WIDETAG, CONS_SIZE, FILLER_WIDETAG, FDEFN_WIDETAG,
+    FUNCALLABLE_INSTANCE_WIDETAG, FUN_POINTER_LOWTAG, GENCGC_CARD_BYTES,
     GENCGC_PAGE_BYTES, GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT, HIGHEST_NORMAL_GENERATION,
     INSTANCE_POINTER_LOWTAG, INSTANCE_WIDETAG, LIST_POINTER_LOWTAG, LOWTAG_MASK,
     OTHER_IMMEDIATE_0_LOWTAG, OTHER_POINTER_LOWTAG, PSEUDO_STATIC_GENERATION,
-    SIMPLE_FUN_WIDETAG, SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, WIDETAG_MASK,
+    SAP_WIDETAG, SIMPLE_FUN_WIDETAG, SIMPLE_VECTOR_WIDETAG, SINGLE_FLOAT_WIDETAG,
+    SYMBOL_WIDETAG, UNBOUND_MARKER_WIDETAG, WIDETAG_MASK,
     ARRAY_FLAGS_POSITION, flag_VectorAddrHashing, flag_VectorHashing, flag_VectorWeak,
 };
 use crate::offsets::{
@@ -33,20 +35,25 @@ use crate::offsets::{
     NUM_GENERATIONS, OFFSET_ALLOC_REGION__END_ADDR, OFFSET_ALLOC_REGION__FREE_POINTER,
     OFFSET_ALLOC_REGION__START_ADDR, OFFSET_EXTRA_THREAD_DATA__CONS_PAGE_HINT,
     OFFSET_EXTRA_THREAD_DATA__MIXED_PAGE_HINT, OFFSET_EXTRA_THREAD_DATA__SIGCONTEXTS,
+    OFFSET_FDEFN__FUN, OFFSET_FDEFN__NAME,
     OFFSET_GENERATION__BYTES_ALLOCATED,
     OFFSET_GENERATION__CUM_SUM_BYTES_ALLOCATED, OFFSET_GENERATION__GC_TRIGGER,
     OFFSET_GENERATION__MINIMUM_AGE_BEFORE_GC, OFFSET_GENERATION__NUM_GC,
     OFFSET_GENERATION__NUMBER_OF_GCS_BEFORE_PROMOTION, OFFSET_SIMPLE_FUN__INSTS,
-    OFFSET_SIMPLE_FUN__SELF, OFFSET_THREAD__BINDING_STACK_POINTER,
+    OFFSET_SIMPLE_FUN__SELF, OFFSET_SOLIST_NODE___NODE_NEXT, OFFSET_SOLIST_NODE__SO_KEY,
+    OFFSET_SYMBOL__FDEFN, OFFSET_SYMBOL__INFO, OFFSET_SYMBOL__NAME, OFFSET_SYMBOL__VALUE,
+    OFFSET_LAYOUT__UW_ID_WORD0, OFFSET_THREAD__BINDING_STACK_POINTER,
     OFFSET_THREAD__BINDING_STACK_START, OFFSET_THREAD__CONTROL_STACK_END,
     OFFSET_THREAD__CONTROL_STACK_START, OFFSET_THREAD__LISP_THREAD, OFFSET_THREAD__NEXT,
-    OFFSET_THREAD__STATE_WORD, OFFSET_THREAD_INSTANCE__STARTUP_INFO,
+    OFFSET_THREAD__STATE_WORD, OFFSET_THREAD__ARENA, OFFSET_THREAD__SPROF_ENABLE,
+    OFFSET_THREAD_INSTANCE__STARTUP_INFO,
     OFFSET_THREAD_STATE_WORD__CONTROL_STACK_GUARD_PAGE_PROTECTED,
     OFFSET_THREAD_STATE_WORD__STATE, OFFSET_CONS__CAR, OFFSET_CONS__CDR,
     OFFSET_VECTOR__DATA, OFFSET_VECTOR__LENGTH_, NIL_SYMBOL_SLOTS_END_OFFSET,
     NIL_SYMBOL_SLOTS_OFFSET, NSIG, STARTING_THREADS_VALUE_OFFSET,
     STATIC_SPACE_OBJECTS_OFFSET, T_SYMBOL_SLOTS_END_OFFSET, T_SYMBOL_SLOTS_OFFSET,
-    TLS_GC_PIN_CODE_PAGES, FREE_TLS_INDEX_VALUE_OFFSET, FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX, REG_SP,
+    TLS_GC_PIN_CODE_PAGES, TLS_GC_INHIBIT, TLS_GC_PENDING,
+    FREE_TLS_INDEX_VALUE_OFFSET, FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX, REG_SP,
     OFFSET_CODE__DEBUG_INFO, OFFSET_PAGE__GEN, OFFSET_PAGE__SCAN_START_OFFSET_,
     OFFSET_PAGE__TYPE, OFFSET_PAGE__WORDS_USED, OPEN_REGION_PAGE_FLAG, PAGE_TYPE_BOXED, PAGE_TYPE_CODE,
     PAGE_TYPE_CONS, PAGE_TYPE_MASK, PAGE_TYPE_MIXED, PAGE_TYPE_SMALL_MIXED,
@@ -56,8 +63,9 @@ use crate::offsets::{
 use crate::gc_common::{gc_search_space3, page_address};
 use crate::support::{
     Lispobj, N_WORD_BYTES, fixnum_value, fixnump, gc_assert, header_widetag, instance_layout, is_cons_half,
-    forwarding_pointer_p, forwarding_pointer_value, is_lisp_pointer, layout_object, lose,
-    native_pointer, nil, object_size, widetag_of,
+    bitmap_logbitp, code_header_words, forwarding_pointer_p, forwarding_pointer_value,
+    instanceoid_widetag_p, is_lisp_pointer, layout_bitmap, layout_object, leaf_obj_widetag_p,
+    lose, lose_int, lisp_t, native_pointer, nil, object_size, widetag_of,
 };
 
 const PAGE_TYPE_UNBOXED_U32: c_int = PAGE_TYPE_UNBOXED as c_int;
@@ -113,6 +121,7 @@ unsafe extern "C" {
     static mut large_allocation: usize;
     static mut finalizer_thread_runflag: c_int;
     static mut lisp_init_function: Lispobj;
+    static mut gencgc_alloc_profiler: c_int;
     fn gc_dispose_private_pages();
 }
 
@@ -3996,6 +4005,157 @@ pub unsafe extern "C" fn garbage_collect_generation(
     unsafe { gc_alloc_generation = original_alloc_generation };
 }
 
+const SYSTEM_ALLOCATION_FLAG: c_int = 2;
+
+unsafe fn write_tls(thread: *mut c_void, index: usize, value: Lispobj) {
+    debug_assert!(!thread.is_null(), "thread must be non-null");
+    // SAFETY: THREAD is live and INDEX names a TLS word.
+    unsafe { (thread as *mut u8).add(index).cast::<Lispobj>().write(value) };
+}
+
+/// `trigger_gc`.
+///
+/// # Safety
+///
+/// THREAD must be a live thread.
+unsafe fn trigger_gc(thread: *mut c_void) {
+    // SAFETY: the thread is live.
+    unsafe {
+        if crate::alloc::read_tls(thread, TLS_GC_PENDING) == nil() {
+            write_tls(thread, TLS_GC_PENDING, lisp_t());
+            if crate::alloc::read_tls(thread, TLS_GC_INHIBIT) == nil() {
+                crate::x86_64_arch::arch_set_pseudo_atomic_interrupted(thread);
+                crate::interrupt::maybe_save_gc_mask_and_block_deferrables(core::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// `ensure_region_closed`.
+///
+/// # Safety
+///
+/// REGION must be an alloc region.
+unsafe fn ensure_region_closed(region: *mut u8, page_type: c_int) {
+    // SAFETY: per the contract.
+    unsafe {
+        if !region_start(region).is_null() {
+            gc_close_region(region, page_type);
+        }
+    }
+}
+
+/// `lisp_alloc`.
+///
+/// # Safety
+///
+/// REGION and THREAD must belong to the current allocation context and
+/// NBYTES must be a positive, word-aligned request.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lisp_alloc(
+    flags: c_int,
+    region: *mut c_void,
+    nbytes: isize,
+    page_type: c_int,
+    thread: *mut c_void,
+) -> *mut c_void {
+    let region = region.cast::<u8>();
+    gc_assert(nbytes > 0, b"lisp_alloc: non-positive allocation size\0");
+    gc_assert(
+        unsafe { region_free(region) as usize } & LOWTAG_MASK as usize == 0
+            && (nbytes as usize) & LOWTAG_MASK as usize == 0,
+        b"lisp_alloc: misaligned allocation\0",
+    );
+
+    #[cfg(lisp_feature_system_tlabs)]
+    if page_type != PAGE_TYPE_CODE_U32
+        && unsafe { thread_field(thread, OFFSET_THREAD__ARENA) } != 0
+        && flags & SYSTEM_ALLOCATION_FLAG == 0
+    {
+        // SAFETY: the arena belongs to the current thread.
+        return unsafe { crate::arena::handle_arena_alloc(thread, region.cast(), page_type, nbytes) }
+            .cast();
+    }
+
+    unsafe {
+        let slow_path = (thread as *mut u8)
+            .add(crate::offsets::OFFSET_THREAD__SLOW_PATH_ALLOCS)
+            .cast::<Lispobj>();
+        slow_path.write(slow_path.read() + 1);
+    }
+    if nbytes as usize > unsafe { large_allocation } {
+        unsafe { large_allocation = nbytes as usize };
+    }
+
+    let end = unsafe { region_end(region) };
+    let free = unsafe { region_free(region) };
+    let new_free_pointer = unsafe { (free as *mut u8).add(nbytes as usize) };
+    if (new_free_pointer as usize) <= end as usize {
+        unsafe { set_region_free(region, new_free_pointer.cast()) };
+        gc_assert(
+            page_type == PAGE_TYPE_CONS_U32 || page_type == PAGE_TYPE_CODE_U32,
+            b"lisp_alloc: unexpected small-region overflow\0",
+        );
+        return free;
+    }
+
+    let mut trigger_bytes: usize = 0;
+    if nbytes as usize >= unsafe { bytes_consed_between_gcs } {
+        trigger_bytes = nbytes as usize;
+    }
+    if unsafe { auto_gc_trigger } != 0
+        && unsafe { bytes_allocated } + trigger_bytes > unsafe { auto_gc_trigger }
+    {
+        unsafe { trigger_gc(thread) };
+    }
+
+    if page_type != PAGE_TYPE_CODE_U32
+        && unsafe { gencgc_alloc_profiler } != 0
+        && unsafe { thread_field(thread, OFFSET_THREAD__SPROF_ENABLE) } != 0
+    {
+        let mut frame: *mut c_void;
+        // SAFETY: this build preserves frame pointers.
+        unsafe {
+            core::arch::asm!("mov {}, rbp", out(reg) frame,
+                             options(nomem, nostack, preserves_flags));
+            crate::sprof::allocator_record_backtrace(frame, thread);
+        }
+    }
+
+    if flags & 1 != 0 {
+        return unsafe { gc_alloc_large(nbytes, page_type) };
+    }
+
+    unsafe { acquire_free_pages_lock() };
+    unsafe { ensure_region_closed(region, page_type) };
+    let release = (page_type != PAGE_TYPE_CONS_U32) as c_int;
+    let new_obj = unsafe { gc_alloc_new_region(nbytes, page_type, region, release) };
+    unsafe { set_region_free(region, (new_obj as *mut u8).add(nbytes as usize).cast()) };
+    let end = unsafe { region_end(region) } as usize;
+    let free = unsafe { region_free(region) } as usize;
+    gc_assert(end >= free, b"lisp_alloc: region end precedes free pointer\0");
+    let mut remaining = (end - free) as c_int;
+
+    if flags & SYSTEM_ALLOCATION_FLAG != 0 {
+        remaining = 256;
+    }
+
+    if page_type == PAGE_TYPE_CONS_U32 {
+        if remaining <= CONS_SIZE as c_int * N_WORD_BYTES as c_int {
+            unsafe { gc_close_region(region, page_type) };
+            unsafe { gc_alloc_new_region(4 * N_WORD_BYTES as isize, page_type, region, 0) };
+        }
+        unsafe { release_free_pages_lock() };
+    } else if remaining <= 4 * N_WORD_BYTES as c_int
+        && unsafe { libc::pthread_mutex_trylock(core::ptr::addr_of_mut!(free_pages_lock)) } == 0
+    {
+        unsafe { gc_close_region(region, page_type) };
+        unsafe { gc_alloc_new_region(6 * N_WORD_BYTES as isize, page_type, region, 1) };
+    }
+
+    new_obj
+}
+
 const LATERBLOCKSIZE: usize = 50000;
 
 #[repr(C)]
@@ -4179,6 +4339,744 @@ pub unsafe extern "C" fn really_note_transporting(
     gc_assert(page >= 0, b"transporting pointer is outside dynamic space\0");
     let limit = page_address(page) as usize + unsafe { page_bytes_used(page) };
     gc_assert(old < limit, b"transporting pointer is outside its page\0");
+}
+
+
+const VERIFY_VERBOSE: usize = 1 << 4;
+const VERIFY_AGGRESSIVE: usize = 1 << 7;
+const VERIFY_TAGS: usize = 1 << 8;
+const VERIFY_QUICK: usize = 1 << 9;
+const VERIFY_FINAL: usize = 1 << 10;
+const VERIFY_DONT_LOSE: usize = 1 << 11;
+const VERIFYING_GENERATIONAL: usize = 1 << 12;
+const VERIFYING_UNFORMATTED: usize = 1 << 13;
+const VERIFY_PRINT_HEADER_ON_FAILURE: usize = 1 << 14;
+const MAX_ERR_OBJS: usize = 5;
+
+#[repr(C)]
+struct VerifyState {
+    object_addr: *mut Lispobj,
+    object_header: Lispobj,
+    flags: usize,
+    object_gen: c_char,
+    min_pointee_gen: c_char,
+    nerrors: c_int,
+    err_objs: [Lispobj; MAX_ERR_OBJS],
+}
+
+fn is_lisp_immediate(obj: Lispobj) -> bool {
+    let widetag = header_widetag(obj);
+    fixnump(obj)
+        || widetag == CHARACTER_WIDETAG
+        || (N_WORD_BYTES == 8 && widetag == SINGLE_FLOAT_WIDETAG)
+        || widetag == UNBOUND_MARKER_WIDETAG
+}
+
+unsafe fn is_in_static_space(object: *mut Lispobj) -> bool {
+    object as usize >= unsafe { crate::globals::STATIC_SPACE_START }
+        && (object as usize) < unsafe { crate::globals::static_space_free_pointer } as usize
+}
+
+fn points_to_asm_code_p(ptr: usize) -> bool {
+    unsafe {
+        crate::globals::asm_routines_start <= ptr && ptr < crate::globals::asm_routines_end
+    }
+}
+
+unsafe fn card_markedp(addr: *mut c_void) -> bool {
+    if crate::support::immobile_space_p(addr as Lispobj) {
+        return !unsafe { crate::immobile_space::immobile_card_protected_p(addr) };
+    }
+    unsafe {
+        *gc_card_mark.add(crate::gc_common::addr_to_card_index(addr as usize))
+            != CARD_UNMARKED
+    }
+}
+
+unsafe fn layout_depth_n_id(n: usize, layout: *const u8) -> i32 {
+    // SAFETY: the layout has an id vector.
+    unsafe {
+        layout
+            .add(OFFSET_LAYOUT__UW_ID_WORD0)
+            .cast::<i32>()
+            .add(n - 2)
+            .read_unaligned()
+    }
+}
+
+unsafe fn finalizer_node_layout_p(layout: *const u8) -> bool {
+    // FINALIZER_NODE_LAYOUT_ID from genesis/instance.h.
+    unsafe { layout_depth_n_id(6, layout) == -121 }
+}
+
+/// `note_failure`.
+unsafe fn note_failure(
+    thing: Lispobj,
+    where_: *mut Lispobj,
+    state: *mut VerifyState,
+    why: *const core::ffi::c_char,
+) {
+    let state = unsafe { &mut *state };
+    if state.flags & VERIFY_PRINT_HEADER_ON_FAILURE != 0 {
+        if state.flags & VERIFY_PRE_GC as usize != 0 {
+            libc::fprintf(crate::os_common::sb_stderr(), c"pre-GC failure\n".as_ptr());
+        }
+        if state.flags & VERIFY_POST_GC as usize != 0 {
+            libc::fprintf(crate::os_common::sb_stderr(), c"post-GC failure\n".as_ptr());
+        }
+        state.flags &= !VERIFY_PRINT_HEADER_ON_FAILURE;
+    }
+    if !state.object_addr.is_null() {
+        let obj = crate::gc_common::compute_lispobj(state.object_addr);
+        let pg = crate::gc_common::find_page_index(state.object_addr.cast());
+        unsafe {
+            libc::fprintf(
+                crate::os_common::sb_stderr(),
+                c"Ptr %p @ %lx (lispobj %lx,pg%d,h=%lx) sees %s\n".as_ptr(),
+                thing as *mut c_void,
+                where_ as usize,
+                obj,
+                pg as c_int,
+                *native_pointer(obj).cast::<Lispobj>(),
+                why,
+            );
+        }
+        for i in 0..MAX_ERR_OBJS {
+            if state.err_objs[i] == 0 {
+                state.err_objs[i] = state.object_addr as usize;
+                break;
+            }
+        }
+    } else {
+        unsafe {
+            libc::fprintf(
+                crate::os_common::sb_stderr(),
+                c"Ptr %p @ %lx sees %s\n".as_ptr(),
+                thing as *mut c_void,
+                where_ as usize,
+                why,
+            );
+        }
+    }
+}
+
+/// `verify_pointer`.
+unsafe fn verify_pointer(
+    thing: Lispobj,
+    where_: *mut Lispobj,
+    state: *mut VerifyState,
+) -> c_int {
+    macro_rules! fail_if {
+        ($cond:expr, $why:expr) => {
+            if $cond {
+                unsafe { (*state).nerrors += 1 };
+                if unsafe { (*state).nerrors } > 25 {
+                    return 1;
+                }
+                unsafe { note_failure(thing, where_, state, $why) };
+            }
+        };
+    }
+
+    if !is_lisp_pointer(thing) {
+        fail_if!(!is_lisp_immediate(thing), c"strange non-pointer".as_ptr());
+        return 0;
+    }
+    let source_page_index = crate::gc_common::find_page_index(where_.cast());
+    let target_page_index = crate::gc_common::find_page_index(thing as *mut c_void);
+    let source_is_generational = source_page_index >= 0
+        || crate::support::immobile_space_p(where_ as Lispobj);
+    if !(target_page_index >= 0 || crate::support::immobile_space_p(thing)) {
+        return 0;
+    }
+    if unsafe { (*state).flags } & VERIFY_TAGS != 0 && target_page_index >= 0 {
+        if listp(thing) {
+            let cons = native_pointer(thing).cast::<Lispobj>();
+            fail_if!(
+                !(is_cons_half(unsafe { *cons }) && is_cons_half(unsafe { *cons.add(1) })),
+                c"non-cons".as_ptr()
+            );
+        } else {
+            let native = native_pointer(thing).cast::<u8>();
+            let widetag = unsafe { widetag_of(native) } as usize;
+            let expected = (crate::gc_common::widetag_lowtag[widetag]
+                & LOWTAG_MASK as u8) as u32;
+            fail_if!(expected != lowtag_of(thing), c"incompatible widetag".as_ptr());
+        }
+    }
+    let to_gen = if points_to_asm_code_p(thing) {
+        unsafe {
+            gc_gen_of(
+                make_lispobj(
+                    crate::globals::asm_routines_start as *const u8,
+                    OTHER_POINTER_LOWTAG,
+                ),
+                0,
+            )
+        }
+    } else {
+        unsafe { gc_gen_of(thing, ARTIFICIALLY_HIGH_GEN as c_int) }
+    };
+    if to_gen < unsafe { (*state).min_pointee_gen } {
+        unsafe { (*state).min_pointee_gen = to_gen };
+    }
+    if unsafe { (*state).flags } & VERIFY_QUICK != 0 {
+        return 0;
+    }
+    if target_page_index >= 0 {
+        fail_if!(
+            unsafe { page_free_p(target_page_index) },
+            c"free page".as_ptr()
+        );
+        fail_if!(
+            unsafe { page_type_of(target_page_index) } as c_int & OPEN_REGION_FLAG == 0
+                && (thing & (GENCGC_PAGE_BYTES as Lispobj - 1))
+                    >= unsafe { page_bytes_used(target_page_index) } as Lispobj,
+            c"unallocated space".as_ptr()
+        );
+    } else {
+        fail_if!(
+            !other_immediate_lowtag_p(unsafe { *native_pointer(thing).cast::<Lispobj>() }),
+            c"trashed object".as_ptr()
+        );
+    }
+    fail_if!(
+        unsafe { *native_pointer(thing).cast::<Lispobj>() } == 1,
+        c"forwarding ptr".as_ptr()
+    );
+    fail_if!(
+        unsafe { crate::globals::READ_ONLY_SPACE_START } <= where_ as usize
+            && (where_ as usize) < unsafe { crate::globals::read_only_space_free_pointer } as usize,
+        c"dynamic space from RO space".as_ptr()
+    );
+    if header_widetag(unsafe { (*state).object_header }) == CODE_HEADER_WIDETAG
+        && !unsafe { is_in_static_space((*state).object_addr) }
+        && to_gen < unsafe { (*state).object_gen }
+    {
+        fail_if!(
+            !unsafe { card_markedp((*state).object_addr.cast()) },
+            c"younger obj from WP'd code header page".as_ptr()
+        );
+        if !header_rememberedp(unsafe { (*state).object_header }) {
+            lose(b"code header page points to a younger object\0");
+        }
+    } else if unsafe { (*state).flags } & VERIFYING_GENERATIONAL != 0
+        && to_gen < unsafe { (*state).object_gen }
+        && source_is_generational
+    {
+        let marked = unsafe { card_markedp(where_.cast()) }
+            || (unsafe { (*state).object_header } != 0
+                && header_widetag(unsafe { (*state).object_header }) != SIMPLE_VECTOR_WIDETAG
+                && unsafe { card_markedp((*state).object_addr.cast()) });
+        fail_if!(!marked, c"younger obj from WP page".as_ptr());
+    }
+    let valid = if unsafe { (*state).flags } & VERIFY_AGGRESSIVE != 0 {
+        (unsafe { crate::gc_common::valid_tagged_pointer_p(thing) }) != 0
+    } else {
+        plausible_tag_p(thing)
+    };
+    fail_if!(
+        !valid && !crate::os_common::is_in_stack_space(thing),
+        c"junk".as_ptr()
+    );
+    0
+}
+
+/// `verify_range`: the heap-walk callback.
+unsafe extern "C" fn verify_range(
+    start: *mut Lispobj,
+    end: *mut Lispobj,
+    arg: *mut c_void,
+) -> usize {
+    let state = arg.cast::<VerifyState>();
+    let mut where_ = start;
+    if unsafe { (*state).flags } & VERIFYING_GENERATIONAL != 0
+        && crate::gc_common::find_page_index(start.cast()) >= 0
+    {
+        let page = crate::gc_common::find_page_index(start.cast());
+        if unsafe { page_type_of(page) } as c_int == PAGE_TYPE_CONS_U32 {
+            gc_assert(
+                unsafe { page_words_used(page) }
+                    <= MAX_CONSES_PER_PAGE * CONS_SIZE as usize,
+                b"cons page holds too many conses\0",
+            );
+        }
+    }
+    if unsafe { (*state).flags } & VERIFYING_UNFORMATTED != 0 {
+        while where_ < end {
+            if unsafe { *where_ } != !0 {
+                let result = unsafe { verify_pointer(*where_, where_, state) };
+                if result != 0 {
+                    return result as usize;
+                }
+            }
+            where_ = unsafe { where_.add(1) };
+        }
+        return 0;
+    }
+    while where_ < end {
+        let word = unsafe { *where_ };
+        let widetag = if crate::gc_common::is_header(word) {
+            header_widetag(word)
+        } else {
+            LIST_POINTER_LOWTAG
+        };
+        let nwords = unsafe { object_size(where_.cast()) };
+        unsafe {
+            (*state).object_addr = where_;
+            (*state).object_header = if is_cons_half(word) { 0 } else { word };
+        }
+        if unsafe { (*state).flags } & VERIFYING_GENERATIONAL != 0 {
+            let pg = crate::gc_common::find_page_index(where_.cast());
+            unsafe {
+                (*state).object_gen = if pg >= 0 {
+                    page_gen(pg)
+                } else {
+                    gc_gen_of(where_ as Lispobj, ARTIFICIALLY_HIGH_GEN as c_int)
+                }
+            };
+            if widetag != FILLER_WIDETAG && pg >= 0 {
+                if unsafe { (*state).object_header } != 0 {
+                    gc_assert(
+                        unsafe { page_type_of(pg) } as c_int != PAGE_TYPE_CONS_U32,
+                        b"headered object on cons page\0",
+                    );
+                } else if unsafe { page_type_of(pg) } as c_int != PAGE_TYPE_CONS_U32
+                    && is_cons_half(unsafe { where_.read() })
+                {
+                    gc_assert(
+                        unsafe { acceptable_filler_cons_p(where_) },
+                        b"unacceptable cons filler\0",
+                    );
+                }
+                if widetag == CODE_HEADER_WIDETAG {
+                    if !is_code_type(unsafe { page_type_of(pg) } as c_int) {
+                        lose(b"object is code on non-code page\0");
+                    }
+                } else if widetag != FUNCALLABLE_INSTANCE_WIDETAG
+                    && is_code_type(unsafe { page_type_of(pg) } as c_int) {
+                        lose(b"object is non-code on code page\0");
+                    }
+            }
+        }
+        if unsafe { (*state).object_header } == 0 {
+            if unsafe { verify_pointer(*where_, where_, state) } != 0
+                || unsafe { verify_pointer(*where_.add(1), where_.add(1), state) } != 0
+            {
+                break;
+            }
+        } else if widetag == FILLER_WIDETAG {
+            // Do nothing.
+        } else if !(other_immediate_lowtag_p(widetag as Lispobj)
+            && crate::gc_common::widetag_lowtag[widetag as usize] & LOWTAG_MASK as u8 != 0)
+        {
+            lose(b"Unhandled widetag\0");
+        } else if leaf_obj_widetag_p(widetag) {
+            let strict_containment = unsafe { (*state).flags } & VERIFY_FINAL != 0;
+            if strict_containment
+                && unsafe { gencgc_verbose } != 0
+                && widetag == SAP_WIDETAG
+                && unsafe { *where_.add(1) } != 0
+            {
+                unsafe {
+                    libc::fprintf(
+                        crate::os_common::sb_stderr(),
+                        c"\nStrange SAP %p -> %p\n".as_ptr(),
+                        where_,
+                        *where_.add(1) as *mut c_void,
+                    );
+                }
+            }
+        } else if unsafe { verify_headered_object(where_, nwords, state) } != 0 {
+            break;
+        }
+        where_ = unsafe { where_.add(nwords as usize) };
+    }
+    0
+}
+
+unsafe fn acceptable_filler_cons_p(where_: *mut Lispobj) -> bool {
+    let car = unsafe { *where_ };
+    let cdr = unsafe { *where_.add(1) };
+    (car == 0 && cdr == 0)
+        || (car == !0 && cdr == !0)
+        || (car == !0 && cdr == 0)
+}
+
+/// `verify_headered_object`.
+unsafe fn verify_headered_object(
+    object: *mut Lispobj,
+    nwords: isize,
+    state: *mut VerifyState,
+) -> c_int {
+    macro_rules! check {
+        ($ptr:expr, $where:expr) => {
+            if verify_pointer($ptr, $where, state) != 0 {
+                return 1;
+            }
+        };
+    }
+    let widetag = unsafe { widetag_of(object.cast()) };
+    if instanceoid_widetag_p(widetag) {
+        let layout = instance_layout(object.cast());
+        if layout != 0 {
+            check!(layout, object.cast::<u8>().add(4).cast::<Lispobj>());
+            let layout_ptr = layout_object(layout);
+            let (bits, bitmap_words) = unsafe { layout_bitmap(layout_ptr) };
+            if unsafe { crate::gc_common::lockfree_list_node_layout_p(layout_ptr) } {
+                let node = object.cast::<u8>();
+                let next = unsafe {
+                    *node.add(OFFSET_SOLIST_NODE___NODE_NEXT).cast::<Lispobj>()
+                };
+                if fixnump(next) && next != 0 {
+                    check!(
+                        next | INSTANCE_POINTER_LOWTAG as Lispobj,
+                        node.add(OFFSET_SOLIST_NODE___NODE_NEXT).cast::<Lispobj>()
+                    );
+                }
+                if unsafe { finalizer_node_layout_p(layout_ptr) } {
+                    let so_key = unsafe {
+                        *node.add(OFFSET_SOLIST_NODE__SO_KEY).cast::<Lispobj>()
+                    };
+                    if so_key != 0 && !fixnump(next) {
+                        gc_assert(
+                            fixnump(so_key),
+                            b"finalizer key is not a fixnum\0",
+                        );
+                        let key =
+                            crate::gc_common::compute_lispobj(so_key as *mut Lispobj);
+                        check!(
+                            key,
+                            node.add(OFFSET_SOLIST_NODE__SO_KEY).cast::<Lispobj>()
+                        );
+                    }
+                }
+            }
+            let mut i = 0usize;
+            while i < (nwords as usize - 1) {
+                if unsafe { bitmap_logbitp(i, bits, bitmap_words) } {
+                    check!(*object.add(1 + i), object.add(1 + i));
+                }
+                i += 1;
+            }
+        }
+        return 0;
+    }
+    if widetag == CODE_HEADER_WIDETAG {
+        gc_assert(
+            fixnump(unsafe { *object.add(1) }),
+            b"code boxed size is not a fixnum\0",
+        );
+        let nheader_words = unsafe { code_header_words(object.cast()) };
+        unsafe { (*state).min_pointee_gen = ARTIFICIALLY_HIGH_GEN as c_char };
+        let mut i = 2usize;
+        while i < nheader_words {
+            check!(*object.add(i), object.add(i));
+            i += 1;
+        }
+        let nfuns = unsafe { crate::gc_common::code_n_funs(object) };
+        if nfuns > 0 {
+            let insts = unsafe { crate::gc_common::code_text_start(object) };
+            let offsets = unsafe { crate::gc_common::code_fun_table(object) };
+            let layout_of_function =
+                unsafe { crate::globals::FIXEDOBJ_SPACE_START } as Lispobj + 0x183;
+            let mut i = 0isize;
+            while i < nfuns {
+                let offset = unsafe { *offsets.sub(1 + i as usize) };
+                let fheader = unsafe { insts.add(offset as usize) };
+                gc_assert(
+                    unsafe { widetag_of(fheader) } == SIMPLE_FUN_WIDETAG,
+                    b"code trailer offset does not name a simple-fun\0",
+                );
+                let layout = unsafe { instance_layout(fheader) };
+                gc_assert(
+                    layout == 0 || layout == layout_of_function,
+                    b"simple-fun layout mismatch\0",
+                );
+                i += 1;
+            }
+        }
+        return 0;
+    }
+    if widetag == CLOSURE_WIDETAG && unsafe { *object.add(1) } != 0 {
+        let sf = (unsafe { *object.add(1) } - 2 * N_WORD_BYTES as Lispobj) as *const u8;
+        gc_assert(
+            header_widetag(unsafe { *sf.cast::<Lispobj>() }) == SIMPLE_FUN_WIDETAG,
+            b"closure function is not a simple-fun\0",
+        );
+        let code = unsafe { fun_code_header(sf) };
+        gc_assert(
+            header_widetag(unsafe { *code }) == CODE_HEADER_WIDETAG,
+            b"simple-fun does not belong to a code component\0",
+        );
+    }
+    if widetag == SYMBOL_WIDETAG {
+        let symbol = object.cast::<u8>();
+        check!(
+            *symbol.add(OFFSET_SYMBOL__VALUE).cast::<Lispobj>(),
+            symbol.add(OFFSET_SYMBOL__VALUE).cast::<Lispobj>()
+        );
+        check!(
+            *symbol.add(OFFSET_SYMBOL__FDEFN).cast::<Lispobj>(),
+            symbol.add(OFFSET_SYMBOL__FDEFN).cast::<Lispobj>()
+        );
+        check!(
+            *symbol.add(OFFSET_SYMBOL__INFO).cast::<Lispobj>(),
+            symbol.add(OFFSET_SYMBOL__INFO).cast::<Lispobj>()
+        );
+        let index = unsafe { crate::gc_common::symbol_linkage_index(object) };
+        check!(
+            crate::immobile_space::linkage_cell_function(index),
+            symbol.add(OFFSET_SYMBOL__FDEFN).cast::<Lispobj>()
+        );
+        check!(
+            *symbol.add(OFFSET_SYMBOL__NAME).cast::<Lispobj>(),
+            symbol.add(OFFSET_SYMBOL__NAME).cast::<Lispobj>()
+        );
+        return 0;
+    }
+    if widetag == FDEFN_WIDETAG {
+        let fdefn = object.cast::<u8>();
+        check!(
+            *fdefn.add(OFFSET_FDEFN__NAME).cast::<Lispobj>(),
+            fdefn.add(OFFSET_FDEFN__NAME).cast::<Lispobj>()
+        );
+        check!(
+            *fdefn.add(OFFSET_FDEFN__FUN).cast::<Lispobj>(),
+            fdefn.add(OFFSET_FDEFN__FUN).cast::<Lispobj>()
+        );
+        let index = unsafe { crate::gc_common::fdefn_linkage_index(object) };
+        check!(
+            crate::immobile_space::linkage_cell_function(index),
+            fdefn.add(OFFSET_FDEFN__FUN).cast::<Lispobj>()
+        );
+        return 0;
+    }
+    let mut i = 1usize;
+    while i < nwords as usize {
+        check!(*object.add(i), object.add(i));
+        i += 1;
+    }
+    0
+}
+
+/// `verify`: run one range with temporary flags.
+unsafe fn verify(
+    start: *mut Lispobj,
+    end: *mut Lispobj,
+    state: *mut VerifyState,
+    flags: usize,
+) -> c_int {
+    let saved = unsafe { (*state).flags };
+    unsafe { (*state).flags |= flags };
+    let result = unsafe { verify_range(start, end, state.cast()) } as c_int;
+    unsafe { (*state).flags = saved };
+    result
+}
+
+/// `verify_heap`.
+///
+/// # Safety
+///
+/// The heap must be stopped, and APPROX must be a plausible stack pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verify_heap(
+    cur_thread_approx_stackptr: *mut Lispobj,
+    flags: c_int,
+) -> c_int {
+    let flags = flags as usize;
+    let verbose = unsafe { gencgc_verbose } != 0 || flags & VERIFY_VERBOSE != 0;
+    let mut state = VerifyState {
+        object_addr: core::ptr::null_mut(),
+        object_header: 0,
+        flags,
+        object_gen: 0,
+        min_pointee_gen: 0,
+        nerrors: 0,
+        err_objs: [0; MAX_ERR_OBJS],
+    };
+    let state_ptr = &mut state as *mut VerifyState;
+    if verbose {
+        if flags & VERIFY_PRE_GC as usize != 0 {
+            unsafe {
+                libc::fprintf(crate::os_common::sb_stderr(), c"Verify before GC".as_ptr());
+            }
+        } else if flags & VERIFY_POST_GC as usize != 0 {
+            unsafe {
+                libc::fprintf(
+                    crate::os_common::sb_stderr(),
+                    c"Verify after GC(%d,%d)".as_ptr(),
+                    ((flags >> 1) & 7) as c_int,
+                    (flags & 1) as c_int,
+                );
+            }
+        } else {
+            unsafe {
+                libc::fprintf(crate::os_common::sb_stderr(), c"Heap check".as_ptr());
+            }
+        }
+    } else {
+        state.flags |= VERIFY_PRINT_HEADER_ON_FAILURE;
+    }
+
+    let mut failed = false;
+    if verbose {
+        unsafe {
+            libc::fprintf(crate::os_common::sb_stderr(), c" [immobile]".as_ptr());
+        }
+    }
+    if unsafe { verify(
+        crate::globals::FIXEDOBJ_SPACE_START as *mut Lispobj,
+        crate::globals::fixedobj_free_pointer,
+        state_ptr,
+        flags | VERIFYING_GENERATIONAL,
+    ) } != 0
+    {
+        failed = true;
+    }
+    if !failed
+        && unsafe { verify(
+            crate::globals::TEXT_SPACE_START as *mut Lispobj,
+            crate::globals::text_space_highwatermark,
+            state_ptr,
+            flags | VERIFYING_GENERATIONAL,
+        ) } != 0
+    {
+        failed = true;
+    }
+
+    unsafe {
+        (*state_ptr).object_addr = core::ptr::null_mut();
+        (*state_ptr).object_gen = 0;
+    }
+    let mut th = unsafe { crate::globals::all_threads };
+    while !failed && !th.is_null() {
+        if unsafe { thread_state(th) } != crate::offsets::STATE_DEAD as u8 {
+            if verbose {
+                unsafe {
+                    libc::fprintf(
+                        crate::os_common::sb_stderr(),
+                        c" [thread bindings]".as_ptr(),
+                    );
+                }
+            }
+            let start = unsafe {
+                thread_field(th, OFFSET_THREAD__BINDING_STACK_START) as *mut Lispobj
+            };
+            let end = unsafe {
+                thread_field(th, OFFSET_THREAD__BINDING_STACK_POINTER) as *mut Lispobj
+            };
+            if unsafe { verify(start, end, state_ptr, VERIFYING_UNFORMATTED) } != 0 {
+                failed = true;
+                break;
+            }
+            if verbose {
+                unsafe {
+                    libc::fprintf(crate::os_common::sb_stderr(), c" [thread TLS]".as_ptr());
+                }
+            }
+            let tls_start = unsafe {
+                (th as *mut u8).add(OFFSET_THREAD__LISP_THREAD).cast::<Lispobj>()
+            };
+            let tls_end = ({ static_symbol_value(FREE_TLS_INDEX_VALUE_OFFSET) }
+                as usize
+                + th as usize) as *mut Lispobj;
+            if unsafe { verify(tls_start, tls_end, state_ptr, VERIFYING_UNFORMATTED) } != 0 {
+                failed = true;
+                break;
+            }
+        }
+        th = unsafe {
+            (th as *const u8)
+                .add(OFFSET_THREAD__NEXT)
+                .cast::<*mut c_void>()
+                .read()
+        };
+    }
+    if !failed {
+        if verbose {
+            unsafe {
+                libc::fprintf(crate::os_common::sb_stderr(), c" [RO]".as_ptr());
+            }
+        }
+        if unsafe { verify(
+            crate::globals::READ_ONLY_SPACE_START as *mut Lispobj,
+            crate::globals::read_only_space_free_pointer,
+            state_ptr,
+            0,
+        ) } != 0
+        {
+            failed = true;
+        }
+    }
+    if !failed {
+        if verbose {
+            unsafe {
+                libc::fprintf(crate::os_common::sb_stderr(), c" [static]".as_ptr());
+            }
+        }
+        if unsafe { verify(
+            (crate::globals::STATIC_SPACE_START + NIL_SYMBOL_SLOTS_OFFSET) as *mut Lispobj,
+            (crate::globals::STATIC_SPACE_START + NIL_SYMBOL_SLOTS_END_OFFSET) as *mut Lispobj,
+            state_ptr,
+            0,
+        ) } != 0
+        {
+            failed = true;
+        }
+        if !failed
+            && unsafe { verify(
+                (crate::globals::STATIC_SPACE_START + STATIC_SPACE_OBJECTS_OFFSET)
+                    as *mut Lispobj,
+                crate::globals::static_space_free_pointer,
+                state_ptr,
+                0,
+            ) } != 0
+        {
+            failed = true;
+        }
+    }
+    if !failed {
+        if verbose {
+            unsafe {
+                libc::fprintf(crate::os_common::sb_stderr(), c" [permgen]".as_ptr());
+            }
+        }
+        if unsafe { verify(
+            crate::globals::permgen_bounds[0] as *mut Lispobj,
+            crate::globals::permgen_space_free_pointer,
+            state_ptr,
+            0,
+        ) } != 0
+        {
+            failed = true;
+        }
+    }
+    if !failed {
+        if verbose {
+            unsafe {
+                libc::fprintf(crate::os_common::sb_stderr(), c" [dynamic]".as_ptr());
+            }
+        }
+        unsafe { (*state_ptr).flags |= VERIFYING_GENERATIONAL };
+        unsafe {
+            walk_generation(
+                verify_range,
+                -1,
+                state_ptr.cast(),
+            );
+        }
+    }
+    if verbose && state.nerrors == 0 {
+        unsafe {
+            libc::fprintf(crate::os_common::sb_stderr(), c" passed\n".as_ptr());
+        }
+    }
+    if state.nerrors != 0 && flags & VERIFY_DONT_LOSE == 0 {
+        lose_int(b"Verify failed: %d errors\0", state.nerrors);
+    }
+    let _ = cur_thread_approx_stackptr;
+    state.nerrors
 }
 
 #[cfg(test)]

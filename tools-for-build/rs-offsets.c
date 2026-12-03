@@ -267,6 +267,7 @@ int main(void)
     OFFSET(thread, mixed_tlab);
     OFFSET(thread, sys_cons_tlab);
     OFFSET(thread, sys_mixed_tlab);
+    OFFSET(thread, slow_path_allocs);
     OFFSET(alloc_region, start_addr);
     OFFSET(alloc_region, end_addr);
     OFFSET(alloc_region, free_pointer);

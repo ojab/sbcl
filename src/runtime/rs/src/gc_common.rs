@@ -2904,12 +2904,11 @@ pub unsafe extern "C" fn hexdump_and_verify_heap(
             };
             hexdump_spaces(core::ptr::null_mut(), reason, path.as_ptr());
         }
-        verify_heap(cur_thread_approx_stackptr, flags)
+        crate::gencgc::verify_heap(cur_thread_approx_stackptr, flags)
     }
 }
 
 unsafe extern "C" {
-    fn verify_heap(cur_thread_approx_stackptr: *mut Lispobj, flags: c_int) -> c_int;
     fn gc_gen_of(obj: Lispobj, defaultval: c_int) -> c_char;
     static mut gc_card_mark: *mut u8;
     static mut gc_card_table_mask: usize;
