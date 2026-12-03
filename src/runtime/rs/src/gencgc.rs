@@ -22,9 +22,9 @@ use core::ffi::{c_char, c_int, c_void};
 use crate::genesis::{
     BIGNUM_WIDETAG, CODE_HEADER_WIDETAG, COMPLEX_BASE_STRING_WIDETAG, CONS_SIZE, FILLER_WIDETAG,
     FUNCALLABLE_INSTANCE_WIDETAG, FUN_POINTER_LOWTAG, GENCGC_CARD_BYTES, GENCGC_PAGE_BYTES,
-    GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT, HIGHEST_NORMAL_GENERATION,
+    GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT, HIGHEST_NORMAL_GENERATION, INSTANCE_POINTER_LOWTAG, INSTANCE_WIDETAG,
     LIST_POINTER_LOWTAG, LOWTAG_MASK, OTHER_IMMEDIATE_0_LOWTAG, OTHER_POINTER_LOWTAG,
-    PSEUDO_STATIC_GENERATION, SIMPLE_VECTOR_WIDETAG, WIDETAG_MASK,
+    PSEUDO_STATIC_GENERATION, SIMPLE_FUN_WIDETAG, SIMPLE_VECTOR_WIDETAG, WIDETAG_MASK,
 };
 use crate::offsets::{
     FREE_PAGE_FLAG, GENCGC_PAGE_WORDS, LARGE_OBJECT_SIZE, MAX_CONSES_PER_PAGE,
@@ -1908,6 +1908,168 @@ pub unsafe extern "C" fn pin_object(object: Lispobj) {
             i += 1;
         }
     }
+}
+
+const CARDS_PER_PAGE: usize = (GENCGC_PAGE_BYTES / GENCGC_CARD_BYTES) as usize;
+const CARD_MARKED: u8 = 0;
+const STICKY_MARK: u8 = 2;
+
+/// `fun_code_header`.
+///
+/// # Safety
+///
+/// FUN must point at a simple-fun header.
+unsafe fn fun_code_header(fun: *const u8) -> *mut Lispobj {
+    let header = unsafe { core::ptr::read_unaligned(fun.cast::<u32>()) };
+    unsafe { (fun as *mut Lispobj).sub((header >> 8) as usize) }
+}
+
+#[cfg(lisp_feature_soft_card_marks)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn impart_mark_stickiness(word: Lispobj) {
+    let page = crate::gc_common::find_page_index(word as *mut c_void);
+    if page >= 0
+        && unsafe { page_boxed_p(page) }
+        && word & (GENCGC_PAGE_BYTES as Lispobj - 1) < unsafe { page_bytes_used(page) } as Lispobj
+        && unsafe { page_gen(page) } != 0
+        && lowtag_ok_for_page_type(word, unsafe { page_type_of(page) } as c_int)
+        && plausible_tag_p(word)
+    {
+        if lowtag_of(word) == OTHER_POINTER_LOWTAG
+            && unsafe { widetag_of(native_pointer(word)) } == SIMPLE_VECTOR_WIDETAG
+        {
+            let generation = unsafe { page_gen(page) };
+            let mut p = page;
+            loop {
+                let card = unsafe { crate::gc_common::page_to_card_index(p as usize) };
+                let mut i = 0;
+                while i < CARDS_PER_PAGE {
+                    unsafe {
+                        if *gc_card_mark.add(card + i) == CARD_MARKED {
+                            *gc_card_mark.add(card + i) = STICKY_MARK;
+                        }
+                    }
+                    i += 1;
+                }
+                if unsafe { page_ends_contiguous_block_p(p, generation) } {
+                    return;
+                }
+                p += 1;
+            }
+        } else {
+            let card = unsafe { crate::gc_common::addr_to_card_index(word) };
+            unsafe {
+                if *gc_card_mark.add(card) == CARD_MARKED {
+                    *gc_card_mark.add(card) = STICKY_MARK;
+                }
+            }
+        }
+    }
+}
+
+/// Conservative-root callback used by the stack scanner.
+///
+/// # Safety
+///
+/// WORD must come from a stack or register scan; ARG is either the
+/// scanner's thread argument or the sentinel 1 for a register context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn preserve_pointer(word: usize, arg: *mut c_void) {
+    let contextp = arg as usize == 1;
+    let page = crate::gc_common::find_page_index(word as *mut c_void);
+    if page < 0 {
+        if crate::support::immobile_space_p(word) {
+            unsafe { crate::immobile_space::immobile_space_preserve_pointer(word as *mut c_void) };
+        }
+        return;
+    }
+
+    // Registers can hold untagged instance pointers.  Tag it here so that
+    // pinned_objects always contains usable tagged pointers.
+    let mut word = word;
+    let page_type = unsafe { page_type_of(page) } as c_int;
+    if contextp
+        && lowtag_of(word) == 0
+        && (page_type == PAGE_TYPE_MIXED_U32 || page_type == PAGE_TYPE_SMALL_MIXED_U32)
+        && unsafe { widetag_of(word as *const u8) } == INSTANCE_WIDETAG
+    {
+        word |= INSTANCE_POINTER_LOWTAG as usize;
+    }
+
+    let object = unsafe { conservative_root_p(word as Lispobj, page) };
+    if object == 0 {
+        return;
+    }
+    if object != AMBIGUOUS_POINTER {
+        unsafe { pin_object(object) };
+        return;
+    }
+
+    if compacting_p() {
+        let table = core::ptr::addr_of_mut!(pinned_objects);
+        if unsafe { crate::hopscotch::hopscotch_containsp(table, word) } == 0 {
+            unsafe { crate::hopscotch::hopscotch_insert(table, word, 1) };
+            let addr_lowpart = word & (GENCGC_PAGE_BYTES as usize - 1);
+            let pin_stride = GENCGC_PAGE_BYTES as usize / 8;
+            unsafe {
+                *gc_page_pins.add(page as usize) |= (1u8) << (addr_lowpart / pin_stride);
+            }
+        }
+        return;
+    }
+
+    let found = unsafe {
+        crate::gencgc::search_dynamic_space(word as *mut c_void)
+    };
+    if !found.is_null() {
+        unsafe { crate::fullcgc::gc_mark_obj(compute_lispobj(found)) };
+    }
+}
+
+/// Sticky-mark-aware conservative-root callback.
+///
+/// # Safety
+///
+/// Same contract as `preserve_pointer`.
+#[cfg(lisp_feature_soft_card_marks)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sticky_preserve_pointer(register_word: usize, arg: *mut c_void) {
+    if is_lisp_pointer(register_word) {
+        unsafe { impart_mark_stickiness(register_word) };
+    }
+    unsafe { preserve_pointer(register_word, arg) };
+}
+
+/// Pin an exact root, mapping an interior simple-fun pointer to its code.
+///
+/// # Safety
+///
+/// OBJ must be a lispobj observed in a root.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pin_exact_root(obj: Lispobj) {
+    if !is_lisp_pointer(obj) || !compacting_p() {
+        return;
+    }
+    let page = crate::gc_common::find_page_index(obj as *mut c_void);
+    if page < 0 {
+        if crate::support::immobile_space_p(obj) {
+            unsafe { crate::immobile_space::immobile_space_preserve_pointer(obj as *mut c_void) };
+        }
+        return;
+    }
+    if immune_set_memberp(page) {
+        return;
+    }
+
+    let object_start = native_pointer(obj);
+    let mut obj = obj;
+    if unsafe { widetag_of(object_start) } == SIMPLE_FUN_WIDETAG {
+        obj = make_lispobj(
+            unsafe { fun_code_header(object_start) }.cast::<u8>(),
+            OTHER_POINTER_LOWTAG,
+        );
+    }
+    unsafe { pin_object(obj) };
 }
 
 #[cfg(test)]

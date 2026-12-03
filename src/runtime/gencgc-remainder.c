@@ -272,6 +272,10 @@ extern void unprotect_oldspace(void);
 extern void write_protect_generation_pages(generation_index_t generation);
 extern void pin_object(lispobj object);
 extern int sb_introspect_pinnedp(lispobj obj);
+extern void preserve_pointer(os_context_register_t, void*);
+extern void sticky_preserve_pointer(os_context_register_t, void*);
+extern void pin_exact_root(lispobj);
+extern void impart_mark_stickiness(lispobj);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -899,149 +903,6 @@ static void obliterate_nonpinned_words()
  * instructions, there's no reason even to suppose that a store occurs.
  * It seems like the stop-for-GC handler must be enforcing that GC sees things
  * stored in the correct order for out-of-order memory models */
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-static void impart_mark_stickiness(lispobj word)
-{
-    // This function does not care whether 'word' points to a valid object.
-    // At worst this will spurisouly mark a card as sticky,
-    // which can happen only if it was already marked as dirty.
-    page_index_t page = find_page_index((void*)word);
-    if (page >= 0 && page_boxed_p(page) // stores to raw bytes are uninteresting
-        && (word & (GENCGC_PAGE_BYTES - 1)) < page_bytes_used(page)
-        && page_table[page].gen != 0
-        && lowtag_ok_for_page_type(word, page_table[page].type)
-        && plausible_tag_p(word)) { // "plausible" is good enough
-        /* if 'word' is the correctly-tagged pointer to the base of a SIMPLE-VECTOR,
-         * then set the sticky mark on every marked card. The only other large
-         * objects are CODE (writes to which are pseudo-atomic),
-         * and BIGNUM (which aren't on boxed pages)
-         * I'm not sure if it's inadvertent that this first 'if' is taken
-         * for non-large simple-vectors. It probably can't hurt,
-         * but I think it's not necessary */
-        if (lowtag_of(word) == OTHER_POINTER_LOWTAG &&
-            widetag_of(native_pointer(word)) == SIMPLE_VECTOR_WIDETAG) {
-            generation_index_t gen = page_table[page].gen;
-            while (1) {
-                long card = page_to_card_index(page);
-                int i;
-                for(i=0; i<CARDS_PER_PAGE; ++i)
-                    if (gc_card_mark[card+i]==CARD_MARKED) gc_card_mark[card+i]=STICKY_MARK;
-                if (page_ends_contiguous_block_p(page, gen)) return;
-                ++page;
-            }
-        } else if (gc_card_mark[addr_to_card_index((void*)word)] == CARD_MARKED) {
-            gc_card_mark[addr_to_card_index((void*)word)] = STICKY_MARK;
-        }
-    }
-}
-#endif
-
-#if !GENCGC_IS_PRECISE || defined LISP_FEATURE_MIPS || defined LISP_FEATURE_PPC64 || defined LISP_FEATURE_PPC
-/* Take a possible pointer to a Lisp object and mark its page in the
- * page_table so that it will not be relocated during a GC.
- *
- * This involves locating the page it points to, then backing up to
- * the start of its region, then marking all pages pinned from there
- * up to the first page that's not full or has a different generation
- *
- * It is assumed that all the pages' pin flags have been cleared at
- * the start of a GC.
- *
- * It is also assumed that the current gc_alloc() region has been
- * flushed and the tables updated. */
-
-static void NO_SANITIZE_MEMORY preserve_pointer(os_context_register_t word, void* arg)
-{
-    int contextp = arg == (void*)1;
-    page_index_t page = find_page_index((void*)word);
-    if (page < 0) {
-        // Though immobile_space_preserve_pointer accepts any pointer,
-        // there's a benefit to testing immobile_space_p first
-        // because it's inlined. Either is a no-op if no immobile space.
-        if (immobile_space_p(word))
-            immobile_space_preserve_pointer((void*)word);
-        return;
-    }
-
-    // Special case for untagged instance pointers in registers. This might belong in
-    // conservative_root_p() but the pointer has to be adjusted here or else the wrong
-    // value will be inserted into 'pinned_objects' (which demands tagged pointers)
-    if (contextp && lowtag_of(word) == 0 &&
-        (page_table[page].type == PAGE_TYPE_MIXED ||
-         page_table[page].type == PAGE_TYPE_SMALL_MIXED) &&
-        widetag_of((lispobj*)word) == INSTANCE_WIDETAG)
-        word |= INSTANCE_POINTER_LOWTAG;
-
-    lispobj object = conservative_root_p(word, page);
-    if (!object) return;
-    if (object != AMBIGUOUS_POINTER) {
-        pin_object(object);
-        return;
-    }
-    // It's a non-large non-code ambiguous pointer.
-    if (compacting_p()) {
-        if (!hopscotch_containsp(&pinned_objects, word)) {
-            hopscotch_insert(&pinned_objects, word, 1);
-            unsigned int addr_lowpart = word & (GENCGC_PAGE_BYTES-1);
-            // Divide the page into 8 parts, mark that part pinned
-            gc_page_pins[page] |= 1 << (addr_lowpart / (GENCGC_PAGE_BYTES/8));
-        }
-        return;
-    }
-    // Mark only: search for the object, because fullcgc can't handle random pointers
-    lispobj* found = search_dynamic_space((void*)word);
-    if (found) gc_mark_obj(compute_lispobj(found));
-}
-
-static void sticky_preserve_pointer(os_context_register_t register_word, void* arg)
-{
-    // registers can be wider than words. This could accept uword_t as the arg type
-    // but I like it to be directly callable with os_context_register.
-    uword_t word = register_word;
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-    if (is_lisp_pointer(word)) impart_mark_stickiness(word);
-#endif
-    preserve_pointer(word, arg);
-}
-
-#endif
-
-/* Pin an unambiguous descriptor object which may or may not be a pointer.
- * Ignore immediate objects, and heuristically skip some objects that are
- * known to be pinned without looking in pinned_objects.
- * pin_object() will always do the right thing and ignore multiple
- * calls with the same object in the same collection pass.
- */
-static void pin_exact_root(lispobj obj)
-{
-    // These tests are performed in approximate order of quickness to check.
-
-    // 1. pointerness
-    if (!is_lisp_pointer(obj)) return;
-    // 2. If not moving, then pinning is irrelevant. 'obj' is a-priori live given
-    //    the reference from *PINNED-OBJECTS*, and obviously it won't move.
-    if (!compacting_p()) return;
-    // 3. If the pointer is in immobile space, preserve it.
-    page_index_t page = find_page_index((void*)obj);
-    if (page < 0) {
-        if (immobile_space_p(obj))
-            immobile_space_preserve_pointer((void*)obj);
-        return;
-    }
-    // 4. Ignore if not in the condemned set.
-    if (immune_set_memberp(page)) return;
-
-    // Never try to pin an interior pointer - always use base pointers.
-    lispobj *object_start = native_pointer(obj);
-    switch (widetag_of(object_start)) {
-    case SIMPLE_FUN_WIDETAG:
-        obj = make_lispobj(fun_code_header((struct simple_fun*)object_start),
-                           OTHER_POINTER_LOWTAG);
-    }
-    pin_object(obj);
-}
-
-
 /* Return true if 'ptr' is OK to be on a write-protected page
  * of an object in 'gen'. That is, if the pointer does not point to a younger object.
  * Note: 'ptr' is _sometimes_ an ambiguous pointer - we do not utilize the layout bitmap
