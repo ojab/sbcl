@@ -29,7 +29,7 @@ static void trigger_gc(__attribute__((unused)) struct thread* thread)
         }
 }
 
-#if !GENCGC_IS_PRECISE
+#if !GENCGC_IS_PRECISE && !defined(SBCL_RUST_RUNTIME)
 static void NO_SANITIZE_ADDRESS NO_SANITIZE_MEMORY
 visit_thread_stack_ranges(struct thread* th, void* stackptr)
 {

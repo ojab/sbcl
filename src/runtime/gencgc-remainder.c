@@ -269,6 +269,7 @@ extern void refine_ambiguous_roots(void);
 extern void scavenge_pinned_ranges(void);
 extern void obliterate_nonpinned_words(void);
 extern void show_pinnedobj_count(void);
+extern void conservative_stack_scan(struct thread*, generation_index_t, lispobj*);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -783,106 +784,6 @@ static void pin_call_chain_and_boxed_registers(struct thread* th) {
             }
         }
     }
-}
-#endif
-
-#if !GENCGC_IS_PRECISE
-static void visit_thread_stack_ranges(struct thread*, void*);
-static void NO_SANITIZE_ADDRESS NO_SANITIZE_MEMORY
-conservative_stack_scan(struct thread* th,
-                        __attribute__((unused)) generation_index_t gen,
-                        // #+sb-safepoint uses os_get_csp() and not this arg
-                        __attribute__((unused)) lispobj* cur_thread_approx_stackptr)
-{
-    /* there are potentially two stacks for each thread: the main
-     * stack, which may contain Lisp pointers, and the alternate stack.
-     * We don't ever run Lisp code on the altstack, but it may
-     * host a sigcontext with lisp objects in it.
-     * Actually, STOP_FOR_GC has a signal context on the main stack,
-     * and the values it in will be *above* the stack-pointer in it
-     * at the point of interruption, so we would not scan all registers
-     * unless the context is scanned.
-     *
-     * For the thread which initiates GC there will usually not be a
-     * sigcontext, though there could, in theory be if it performs
-     * GC while handling an interruption */
-
-    __attribute__((unused)) void (*context_method)(os_context_register_t,void*) =
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-        gen == 0 ? sticky_preserve_pointer : preserve_pointer;
-#else
-        preserve_pointer;
-#endif
-
-    void* esp = (void*)-1;
-# if defined(LISP_FEATURE_SB_SAFEPOINT)
-    /* Conservative collect_garbage is always invoked with a
-     * foreign C call or an interrupt handler on top of every
-     * existing thread, so the stored SP in each thread
-     * structure is valid, no matter which thread we are looking
-     * at.  For threads that were running Lisp code, the pitstop
-     * and edge functions maintain this value within the
-     * interrupt or exception handler. */
-    esp = os_get_csp(th);
-    assert_on_stack(th, esp);
-
-    /* And on platforms with interrupts: scavenge ctx registers. */
-
-    /* Disabled on Windows, because it does not have an explicit
-     * stack of `interrupt_contexts'.  The reported CSP has been
-     * chosen so that the current context on the stack is
-     * covered by the stack scan.  See also set_csp_from_context(). */
-#  ifndef LISP_FEATURE_WIN32
-    if (th != get_sb_vm_thread()) {
-        int k = fixnum_value(read_TLS(FREE_INTERRUPT_CONTEXT_INDEX,th));
-        while (k > 0) {
-            os_context_t* context = nth_interrupt_context(--k, th);
-            if (context)
-                visit_context_registers(context_method, context, (void*)1);
-        }
-    }
-#  endif
-# elif defined(LISP_FEATURE_SB_THREAD)
-
-#ifdef LISP_FEATURE_NONSTOP_FOREIGN_CALL
-    lispobj* csp = (lispobj *) csp_around_foreign_call(th);
-    if (!csp)
-        csp = th->control_stack_pointer;
-    if (csp)
-        esp = (void*) csp;
-#endif
-
-    int i;
-    /* fprintf(stderr, "Thread %p, ici=%d stack[%p:%p] (%dw)",
-            th, fixnum_value(read_TLS(FREE_INTERRUPT_CONTEXT_INDEX,th)),
-            th->control_stack_start, th->control_stack_end,
-            th->control_stack_end - th->control_stack_start); */
-    for (i = fixnum_value(read_TLS(FREE_INTERRUPT_CONTEXT_INDEX,th))-1; i>=0; i--) {
-        os_context_t *c = nth_interrupt_context(i, th);
-
-#ifdef LISP_FEATURE_NONSTOP_FOREIGN_CALL
-        if (c) // can be partially initialized due to a signal into a foreign call
-#endif
-        {
-            visit_context_registers(context_method, c, (void*)1);
-            lispobj* esp1 = (lispobj*) *os_context_register_addr(c,reg_SP);
-            if (esp1 >= th->control_stack_start && esp1 < th->control_stack_end && (void*)esp1 < esp)
-                esp = esp1;
-        }
-    }
-    if (th == get_sb_vm_thread()) {
-        if ((void*)cur_thread_approx_stackptr < esp) esp = cur_thread_approx_stackptr;
-    }
-# else
-    esp = cur_thread_approx_stackptr;
-# endif
-    if (!esp || esp == (void*) -1)
-        UNKNOWN_STACK_POINTER_ERROR("garbage_collect", th);
-    /* fprintf(stderr, " SP=%p (%dw)%s\n",
-            esp, (int)(th->control_stack_end - (lispobj*)esp),
-            (th == get_sb_vm_thread()) ? " CURRENT":""); */
-
-    visit_thread_stack_ranges(th, esp);
 }
 #endif
 

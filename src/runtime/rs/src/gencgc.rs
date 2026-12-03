@@ -32,7 +32,10 @@ use crate::offsets::{
     FREE_PAGE_FLAG, GENCGC_PAGE_WORDS, LARGE_OBJECT_SIZE, MAX_CONSES_PER_PAGE,
     NUM_GENERATIONS, OFFSET_ALLOC_REGION__END_ADDR, OFFSET_ALLOC_REGION__FREE_POINTER,
     OFFSET_ALLOC_REGION__START_ADDR, OFFSET_EXTRA_THREAD_DATA__CONS_PAGE_HINT,
-    OFFSET_EXTRA_THREAD_DATA__MIXED_PAGE_HINT, OFFSET_GENERATION__BYTES_ALLOCATED,
+    OFFSET_EXTRA_THREAD_DATA__MIXED_PAGE_HINT, OFFSET_EXTRA_THREAD_DATA__SIGCONTEXTS,
+    OFFSET_GENERATION__BYTES_ALLOCATED, OFFSET_THREAD__BINDING_STACK_START,
+    OFFSET_THREAD__CONTROL_STACK_END, OFFSET_THREAD__CONTROL_STACK_START,
+    FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX, REG_SP,
     OFFSET_CODE__DEBUG_INFO, OFFSET_PAGE__GEN, OFFSET_PAGE__SCAN_START_OFFSET_,
     OFFSET_PAGE__TYPE, OFFSET_PAGE__WORDS_USED, OPEN_REGION_PAGE_FLAG, PAGE_TYPE_BOXED, PAGE_TYPE_CODE,
     PAGE_TYPE_CONS, PAGE_TYPE_MASK, PAGE_TYPE_MIXED, PAGE_TYPE_SMALL_MIXED,
@@ -41,7 +44,7 @@ use crate::offsets::{
 };
 use crate::gc_common::{gc_search_space3, page_address};
 use crate::support::{
-    Lispobj, N_WORD_BYTES, fixnump, gc_assert, header_widetag, instance_layout, is_cons_half,
+    Lispobj, N_WORD_BYTES, fixnum_value, fixnump, gc_assert, header_widetag, instance_layout, is_cons_half,
     is_lisp_pointer, layout_object, lose, native_pointer, nil, object_size, widetag_of,
 };
 
@@ -3038,6 +3041,131 @@ pub unsafe extern "C" fn show_pinnedobj_count() {
         nwords,
         small,
     );
+}
+
+
+unsafe fn thread_field(th: *const c_void, offset: usize) -> usize {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+    // SAFETY: the caller passes a field offset within struct thread.
+    unsafe { (th as *const u8).add(offset).cast::<usize>().read_unaligned() }
+}
+
+unsafe fn nth_interrupt_context(th: *mut c_void, n: c_int) -> *mut c_void {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+    debug_assert!(n >= 0, "context index must be non-negative");
+    // SAFETY: TH is a live thread and N is below its free context index.
+    unsafe {
+        let contexts = (th as *mut u8)
+            .add(crate::globals::dynamic_values_bytes as usize)
+            .add(OFFSET_EXTRA_THREAD_DATA__SIGCONTEXTS)
+            .cast::<*mut c_void>();
+        *contexts.add(n as usize)
+    }
+}
+
+unsafe extern "C" fn preserve_context(register: i64, arg: *mut c_void) {
+    // SAFETY: the context scanner supplies a register-sized word.
+    unsafe { preserve_pointer(register as usize, arg) };
+}
+
+#[cfg(lisp_feature_soft_card_marks)]
+unsafe extern "C" fn sticky_preserve_context(register: i64, arg: *mut c_void) {
+    // SAFETY: the context scanner supplies a register-sized word.
+    unsafe { sticky_preserve_pointer(register as usize, arg) };
+}
+
+/// Conservatively visit a thread's control stack from STACKPTR.
+///
+/// # Safety
+///
+/// TH must be a live thread and STACKPTR must point into its control stack.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn visit_thread_stack_ranges(th: *mut c_void, stackptr: *mut c_void) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+    let low1 = unsafe { thread_field(th, OFFSET_THREAD__CONTROL_STACK_START) };
+    let high1 = unsafe { thread_field(th, OFFSET_THREAD__CONTROL_STACK_END) };
+    let low2 = unsafe { thread_field(th, OFFSET_THREAD__BINDING_STACK_START) };
+    let high2 = th as usize + unsafe { crate::globals::dynamic_values_bytes } as usize;
+    debug_assert!(high1 >= low1, "control stack bounds are reversed");
+    debug_assert!(high2 >= low2, "binding stack bounds are reversed");
+
+    let single_range = high1 == low2;
+    let mut ptr = stackptr as usize;
+    while ptr < high1 {
+        // SAFETY: PTR is a word in the thread's control stack.
+        let word = unsafe { *(ptr as *const Lispobj) };
+        if word >= crate::genesis::BACKEND_PAGE_BYTES as Lispobj {
+            let points_at_self = if single_range {
+                low1 <= word && word < high2
+            } else {
+                (low1 <= word && word < high1) || (low2 <= word && word < high2)
+            };
+            if !points_at_self {
+                // SAFETY: WORD is an untagged stack word; preserve_pointer
+                // applies the usual conservative filtering.
+                unsafe { preserve_pointer(word, core::ptr::null_mut()) };
+            }
+        }
+        ptr += N_WORD_BYTES;
+    }
+}
+
+/// Conservatively scan a thread's stack and interrupt contexts.
+///
+/// # Safety
+///
+/// TH must be a live stopped thread, and CUR_THREAD_APPROX_STACKPTR must
+/// point into its control stack when TH is the current thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn conservative_stack_scan(
+    th: *mut c_void,
+    generation: c_char,
+    cur_thread_approx_stackptr: *mut Lispobj,
+) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
+    #[cfg(lisp_feature_soft_card_marks)]
+    let context_method: Option<unsafe extern "C" fn(i64, *mut c_void)> = if generation == 0 {
+        Some(sticky_preserve_context)
+    } else {
+        Some(preserve_context)
+    };
+    #[cfg(not(lisp_feature_soft_card_marks))]
+    let context_method: Option<unsafe extern "C" fn(i64, *mut c_void)> = Some(preserve_context);
+
+    let mut esp = usize::MAX;
+    let n_contexts = unsafe {
+        fixnum_value(crate::alloc::read_tls(
+            th,
+            FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX,
+        ))
+    } as c_int;
+    debug_assert!(n_contexts >= 0, "negative interrupt context count");
+    let control_start = unsafe { thread_field(th, OFFSET_THREAD__CONTROL_STACK_START) };
+    let control_end = unsafe { thread_field(th, OFFSET_THREAD__CONTROL_STACK_END) };
+    let mut i = n_contexts - 1;
+    while i >= 0 {
+        let context = unsafe { nth_interrupt_context(th, i) };
+        debug_assert!(!context.is_null(), "null interrupt context");
+        // SAFETY: CONTEXT is a live signal context.
+        unsafe { crate::x86_64_linux_os::visit_context_registers(context_method, context, core::ptr::without_provenance_mut::<c_void>(1)) };
+        let esp1 = unsafe {
+            *crate::x86_64_linux_os::os_context_register_addr(context, REG_SP as c_int)
+        } as usize;
+        if esp1 >= control_start && esp1 < control_end && esp1 < esp {
+            esp = esp1;
+        }
+        i -= 1;
+    }
+    if th == unsafe { sb_current_thread() } {
+        let approximate = cur_thread_approx_stackptr as usize;
+        if approximate < esp {
+            esp = approximate;
+        }
+    }
+    if esp == 0 || esp == usize::MAX {
+        lose(b"garbage_collect: no SP known for thread\0");
+    }
+    unsafe { visit_thread_stack_ranges(th, esp as *mut c_void) };
 }
 
 #[cfg(test)]
