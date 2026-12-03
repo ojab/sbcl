@@ -129,6 +129,10 @@ mod globals;
 // so it stays in C.
 #[cfg(not(lisp_feature_win32))]
 mod runtime;
+// main.c's normal entry point; the standalone ldb and C-only builds keep
+// their own main.
+#[cfg(all(not(feature = "ldb"), not(test)))]
+mod main_entry;
 // run-program.c is unix-only (win32 has its own spawn in C).
 #[cfg(not(lisp_feature_win32))]
 mod run_program;

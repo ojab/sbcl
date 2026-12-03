@@ -350,6 +350,7 @@ ifndef LISP_FEATURE_MARK_REGION_GC
 RUST_PORTED_SRC += immobile-space.c
 RUST_PORTED_SRC += gc-common.c
 RUST_PORTED_SRC += gencgc.c
+RUST_PORTED_SRC += main.c
 endif
 endif
 endif
