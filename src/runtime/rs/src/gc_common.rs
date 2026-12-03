@@ -3244,7 +3244,7 @@ fn functionp(obj: Lispobj) -> bool {
     (obj & 0xf) == crate::genesis::FUN_POINTER_LOWTAG as Lispobj
 }
 
-unsafe fn code_total_nwords(code: *const Lispobj) -> usize {
+pub(crate) unsafe fn code_total_nwords(code: *const Lispobj) -> usize {
     // SAFETY: CODE is a code header.
     unsafe { *code >> 32 }
 }

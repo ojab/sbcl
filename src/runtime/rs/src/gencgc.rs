@@ -33,7 +33,8 @@ use crate::offsets::{
     NUM_GENERATIONS, OFFSET_ALLOC_REGION__END_ADDR, OFFSET_ALLOC_REGION__FREE_POINTER,
     OFFSET_ALLOC_REGION__START_ADDR, OFFSET_EXTRA_THREAD_DATA__CONS_PAGE_HINT,
     OFFSET_EXTRA_THREAD_DATA__MIXED_PAGE_HINT, OFFSET_EXTRA_THREAD_DATA__SIGCONTEXTS,
-    OFFSET_GENERATION__BYTES_ALLOCATED, OFFSET_THREAD__BINDING_STACK_START,
+    OFFSET_GENERATION__BYTES_ALLOCATED, OFFSET_SIMPLE_FUN__INSTS,
+    OFFSET_SIMPLE_FUN__SELF, OFFSET_THREAD__BINDING_STACK_START,
     OFFSET_THREAD__CONTROL_STACK_END, OFFSET_THREAD__CONTROL_STACK_START,
     FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX, REG_SP,
     OFFSET_CODE__DEBUG_INFO, OFFSET_PAGE__GEN, OFFSET_PAGE__SCAN_START_OFFSET_,
@@ -91,6 +92,7 @@ unsafe extern "C" {
     static mut gc_pinned_nwords: usize;
     static mut gencgc_verbose: c_int;
     static mut widetag_names: [*const core::ffi::c_char; 64];
+    static mut save_lisp_gc_iteration: c_int;
 }
 
 #[repr(C)]
@@ -3166,6 +3168,192 @@ pub unsafe extern "C" fn conservative_stack_scan(
         lose(b"garbage_collect: no SP known for thread\0");
     }
     unsafe { visit_thread_stack_ranges(th, esp as *mut c_void) };
+}
+
+
+const LATERBLOCKSIZE: usize = 50000;
+
+#[repr(C)]
+struct Later {
+    next: *mut Later,
+    list: [*mut Lispobj; LATERBLOCKSIZE],
+    count: c_int,
+}
+
+static mut LATER_BLOCKS: *mut Later = core::ptr::null_mut();
+
+unsafe fn delay_code_metadata_scavenge(code: *mut Lispobj) {
+    let mut block = unsafe { LATER_BLOCKS };
+    if block.is_null() || unsafe { (*block).count as usize } == LATERBLOCKSIZE {
+        let new_block = unsafe { libc::calloc(1, core::mem::size_of::<Later>()) } as *mut Later;
+        gc_assert(!new_block.is_null(), b"unable to allocate code metadata block\0");
+        unsafe {
+            (*new_block).next = LATER_BLOCKS;
+            LATER_BLOCKS = new_block;
+        }
+        block = new_block;
+    }
+    let count = unsafe { (*block).count as usize };
+    unsafe {
+        (*block).list[count] = code;
+        (*block).count += 1;
+    }
+}
+
+unsafe fn clear_written_flag(object: *mut Lispobj) {
+    // Little-endian layout: the written flag is bit 6 of byte 3.
+    let byte = unsafe { object.cast::<u8>().add(3) };
+    unsafe { *byte &= !0x40 };
+}
+
+/// Scavenge any code metadata that was deferred during save.
+///
+/// # Safety
+///
+/// Called during a collection with the heap stopped.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn finish_code_metadata() {
+    unsafe { save_lisp_gc_iteration = 3 };
+    let mut block = unsafe { LATER_BLOCKS };
+    while !block.is_null() {
+        let mut i = 0;
+        while i < unsafe { (*block).count as usize } {
+            let code = unsafe { (*block).list[i] };
+            gc_assert(
+                !crate::support::forwarding_pointer_p(code.cast()),
+                b"code metadata was forwarded\0",
+            );
+            // The first two words are non-pointers, then debug-info and fixups.
+            unsafe { crate::gc_common::scavenge(code.add(2), 2) };
+            unsafe { clear_written_flag(code) };
+            i += 1;
+        }
+        block = unsafe { (*block).next };
+    }
+    unsafe { scavenge_newspace(new_space) };
+}
+
+/// Scavenge the boxed portion of a code component.
+///
+/// # Safety
+///
+/// OBJECT must point at a code header and HEADER must be its first word.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scav_code_blob(object: *mut Lispobj, header: Lispobj) -> isize {
+    debug_assert!(!object.is_null(), "code object must be non-null");
+    let nboxed = unsafe { crate::support::code_header_words(object.cast()) };
+    let total = unsafe { crate::gc_common::code_total_nwords(object) } as isize;
+    if nboxed == 0 {
+        return total;
+    }
+
+    let mut my_gen = unsafe { gc_gen_of(object as Lispobj, ARTIFICIALLY_HIGH_GEN) };
+    if (my_gen as c_int) < ARTIFICIALLY_HIGH_GEN
+        && (my_gen as c_int & 7) == unsafe { from_space } as c_int
+    {
+        // Pinned from-space objects are logically in newspace already.
+        gc_assert(
+            unsafe {
+                pinned_p(
+                    make_lispobj(object.cast(), OTHER_POINTER_LOWTAG),
+                    crate::gc_common::find_page_index(object.cast()),
+                )
+            },
+            b"from-space code object is not pinned\0",
+        );
+        my_gen = unsafe { new_space };
+    }
+
+    let in_static = object as usize >= crate::globals::STATIC_SPACE_START
+        && (object as usize) < unsafe { crate::globals::static_space_free_pointer } as usize;
+    if header_rememberedp(header) || my_gen == unsafe { new_space } || in_static {
+        if unsafe { save_lisp_gc_iteration } == 2
+            && lowtag_of(unsafe { *object.add(3) }) == INSTANCE_POINTER_LOWTAG
+        {
+            // Defer debug-info until the end of the heap walk.
+            unsafe { crate::gc_common::scavenge(object.add(4), (nboxed - 4) as isize) };
+            unsafe { delay_code_metadata_scavenge(object) };
+        } else {
+            unsafe { crate::gc_common::scavenge(object.add(2), (nboxed - 2) as isize) };
+        }
+
+        unsafe { crate::gc_common::scav_code_linkage_cells(object) };
+
+        // If any function redirects outside this code object, all entry points
+        // must be examined; otherwise trans_code fixed them up already.
+        if unsafe { *object >> 16 } & 0xff == 1 {
+            let nfuns = unsafe { crate::gc_common::code_n_funs(object) };
+            if nfuns > 0 {
+                let insts = unsafe { crate::gc_common::code_text_start(object) };
+                let offsets = unsafe { crate::gc_common::code_fun_table(object) };
+                let mut i = 0;
+                while i < nfuns {
+                    let offset = unsafe { *offsets.sub(1 + i as usize) };
+                    let fun = unsafe { insts.add(offset as usize) }.cast::<Lispobj>();
+                    gc_assert(
+                        unsafe { widetag_of(fun.cast()) } == SIMPLE_FUN_WIDETAG,
+                        b"code trailer offset does not name a simple-fun\0",
+                    );
+                    let self_slot = unsafe {
+                        fun.cast::<u8>()
+                            .add(OFFSET_SIMPLE_FUN__SELF)
+                            .cast::<Lispobj>()
+                    };
+                    let self_ = unsafe { *self_slot };
+                    let base_self = fun as usize + OFFSET_SIMPLE_FUN__INSTS;
+                    if self_ != 0 && self_ != base_self as Lispobj {
+                        let target = self_ - OFFSET_SIMPLE_FUN__INSTS as Lispobj
+                            + FUN_POINTER_LOWTAG as Lispobj;
+                        let mut new = target;
+                        unsafe { crate::gc_common::scavenge(&mut new, 1) };
+                        if new != target {
+                            unsafe {
+                                *self_slot = new - FUN_POINTER_LOWTAG as Lispobj
+                                    + OFFSET_SIMPLE_FUN__INSTS as Lispobj
+                            };
+                        }
+                    }
+                    i += 1;
+                }
+            }
+        }
+
+        if unsafe { save_lisp_gc_iteration } == 2 {
+            return total;
+        }
+
+        // For non-newspace code, look for old-to-young pointers.
+        if my_gen != unsafe { new_space } {
+            let mut where_ = unsafe { object.add(2) };
+            let end = unsafe { object.add(nboxed) };
+            while where_ < end {
+                let ptr = unsafe { *where_ };
+                if is_lisp_pointer(ptr) && unsafe { obj_gen_lessp(ptr, my_gen) } {
+                    return total;
+                }
+                where_ = unsafe { where_.add(1) };
+            }
+        }
+        unsafe { clear_written_flag(object) };
+    }
+    total
+}
+
+/// Log a transport operation when GC logging is enabled.
+///
+/// # Safety
+///
+/// OLD must be an object in dynamic space and NEW its destination.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn really_note_transporting(
+    old: Lispobj,
+    _new: *mut c_void,
+    _nwords: isize,
+) {
+    let page = crate::gc_common::find_page_index(old as *mut c_void);
+    gc_assert(page >= 0, b"transporting pointer is outside dynamic space\0");
+    let limit = page_address(page) as usize + unsafe { page_bytes_used(page) };
+    gc_assert(old < limit, b"transporting pointer is outside its page\0");
 }
 
 #[cfg(test)]

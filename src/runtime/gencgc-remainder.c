@@ -270,6 +270,7 @@ extern void scavenge_pinned_ranges(void);
 extern void obliterate_nonpinned_words(void);
 extern void show_pinnedobj_count(void);
 extern void conservative_stack_scan(struct thread*, generation_index_t, lispobj*);
+extern void finish_code_metadata(void);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -826,7 +827,6 @@ static void maybe_pin_csp_guard_page (__attribute__((unused)) struct thread* th)
 #endif
 }
 
-static void finish_code_metadata();
 int show_gc_generation_throughput = 0;
 /* Garbage collect a generation. If raise is 0 then the remains of the
  * generation are not raised to the next generation. */
@@ -1871,145 +1871,6 @@ int gencgc_handle_wp_violation(__attribute__((unused)) void* context, void* faul
 void
 unhandled_sigmemoryfault(void __attribute__((unused)) *addr)
 {}
-
-/* Loosely inspired by the code in 'purify' */
-#define LATERBLOCKSIZE 50000 // arbitrary
-static struct later {
-    struct later *next;
-    struct code *list[LATERBLOCKSIZE];
-    int count;
-} *later_blocks = NULL;
-
-static void delay_code_metadata_scavenge(struct code* code)
-{
-    struct later* block = later_blocks;
-    if (!block || block->count == LATERBLOCKSIZE) {
-        block = calloc(1, sizeof (struct later));
-        block->next = later_blocks;
-        later_blocks = block;
-    }
-    block->list[block->count] = code;
-    ++block->count;
-}
-
-static void finish_code_metadata()
-{
-    struct later *block = later_blocks;
-    int i;
-    save_lisp_gc_iteration = 3; // ensure no more delaying of metadata scavenge
-    for ( ; block ; block = block->next ) {
-        for (i = 0; i < block->count; ++i) {
-            struct code*c = block->list[i];
-            gc_assert(!forwarding_pointer_p((lispobj*)c));
-            // first two words are non-pointer, then come debug_info and fixups
-            // in whatever order they were defined in objdef.
-            scavenge((lispobj*)c + 2, 2);
-            CLEAR_WRITTEN_FLAG((lispobj*)c);
-        }
-    }
-    scavenge_newspace(new_space);
-}
-
-sword_t scav_code_blob(lispobj *object, lispobj header)
-{
-    struct code* code = (struct code*)object;
-    int nboxed = code_header_words(code);
-    if (!nboxed) goto done;
-
-    int my_gen = gc_gen_of((lispobj)object, ARTIFICIALLY_HIGH_GEN);
-    if (my_gen < ARTIFICIALLY_HIGH_GEN && ((my_gen & 7) == from_space)) {
-        // Since 'from_space' objects are not directly scavenged - they can
-        // only be scavenged after moving to newspace, then this object
-        // must be pinned. (It's logically in newspace). Assert that.
-        gc_assert(pinned_p(make_lispobj(object, OTHER_POINTER_LOWTAG),
-                           find_page_index(object)));
-        my_gen = new_space;
-    }
-
-    // If the header's 'written' flag is off and it was not copied by GC
-    // into newspace, then the object should be ignored.
-
-    // This test could stand to be tightened up: in a GC promotion cycle
-    // (e.g. 0 becomes 1), we can't discern objects that got copied to newspace
-    // from objects that started out there. Of the ones that were already there,
-    // we need only scavenge those marked as written. All the copied one
-    // should always be scavenged. So really what we could do is mark anything
-    // that got copied as written, which would allow dropping the second half
-    // of the OR condition. As is, we scavenge "too much" of newspace which
-    // is not an issue of correctness but rather efficiency.
-    if (header_rememberedp(header) || (my_gen == new_space) ||
-#ifndef LISP_FEATURE_IMMOBILE_SPACE
-        // if NO immobile-space, then text space is equivalent to static space
-        ((uword_t)object >= TEXT_SPACE_START && object < text_space_highwatermark) ||
-#endif
-        ((uword_t)object >= STATIC_SPACE_START && object < static_space_free_pointer)) {
-        // FIXME: We sometimes scavenge protected pages.
-        // This assertion fails, but things work nonetheless.
-        // gc_assert(!card_protected_p(object));
-
-        if (save_lisp_gc_iteration == 2 &&
-            lowtag_of(code->debug_info) == INSTANCE_POINTER_LOWTAG) {
-            // Attempt to place debug-info at end of the heap by not scavenging now
-            scavenge(object + 4, nboxed - 4);
-            delay_code_metadata_scavenge(code);
-        } else {
-            /* Scavenge the boxed section of the code data block. */
-            scavenge(object + 2, nboxed - 2);
-        }
-
-        extern void scav_code_linkage_cells(struct code*);
-        scav_code_linkage_cells(code);
-
-        // What does this have to do with DARWIN_JIT?
-#if defined LISP_FEATURE_64_BIT && !defined LISP_FEATURE_DARWIN_JIT
-        /* If any function in this code object redirects to a function outside
-         * the object, then scavenge all entry points. Otherwise there is no need,
-         * as trans_code() made necessary adjustments to internal entry points.
-         * This test is just an optimization to avoid some work */
-        if (((*object >> 16) & 0xff) == CODE_IS_TRACED) {
-#else
-        { /* Not enough spare bits in the header to hold random flags.
-           * Just do the extra work always */
-#endif
-            for_each_simple_fun(i, fun, code, 1, {
-                if (simplefun_is_wrapped(fun)) {
-                    lispobj target_fun = fun_taggedptr_from_self(fun->self);
-                    lispobj new = target_fun;
-                    scavenge(&new, 1);
-                    if (new != target_fun) fun->self = fun_self_from_taggedptr(new);
-                }
-            })
-        }
-
-        if (save_lisp_gc_iteration == 2) goto done;
-
-        /* If my_gen is other than newspace, then scan for old->young
-         * pointers. If my_gen is newspace, there can be no such pointers
-         * because newspace is the lowest numbered generation post-GC
-         * (regardless of whether this is a promotion cycle) */
-        if (my_gen != new_space) {
-            lispobj *where, *end = object + nboxed, ptr;
-            for (where= object + 2; where < end; ++where)
-                if (is_lisp_pointer(ptr = *where) && obj_gen_lessp(ptr, my_gen))
-                    goto done;
-        }
-        CLEAR_WRITTEN_FLAG(object);
-    }
-done:
-    return code_total_nwords(code);
-}
-
-void really_note_transporting(lispobj old,void*new,sword_t nwords)
-{
-    page_index_t p = find_page_index((void*)old);
-    __attribute__((unused)) uword_t page_usage_limit = (uword_t)((lispobj*)page_address(p) + page_words_used(p));
-    gc_assert(old < (uword_t)page_usage_limit); // this helps find bogus pointers
-    if (GC_LOGGING)
-        fprintf(gc_activitylog(),
-                listp(old)?"t %"OBJ_FMTX" %"OBJ_FMTX"\n":
-                           "t %"OBJ_FMTX" %"OBJ_FMTX" %x\n",
-                old, (uword_t)new, (int)nwords);
-}
 
 /** heap invariant checker **/
 
