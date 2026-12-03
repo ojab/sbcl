@@ -283,6 +283,8 @@ extern page_index_t scan_boxed_root_cards_spanning(page_index_t, generation_inde
 extern page_index_t scan_boxed_root_cards_non_spanning(page_index_t, generation_index_t);
 extern page_index_t scan_mixed_root_cards(page_index_t, generation_index_t);
 extern void scavenge_root_gens(generation_index_t);
+extern void scan_explicit_pins(struct thread*);
+extern bool obj_gen_lessp(lispobj, generation_index_t);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -1161,30 +1163,6 @@ conservative_stack_scan(struct thread* th,
     visit_thread_stack_ranges(th, esp);
 }
 #endif
-
-static void scan_explicit_pins(__attribute__((unused)) struct thread* th)
-{
-    lispobj pin_list = read_TLS(PINNED_OBJECTS, th);
-    for ( ; pin_list != NIL ; pin_list = CONS(pin_list)->cdr ) {
-        lispobj object = CONS(pin_list)->car;
-        pin_exact_root(object);
-        if (lowtag_of(object) == INSTANCE_POINTER_LOWTAG) {
-            struct instance* instance = INSTANCE(object);
-            lispobj layout = instance_layout((lispobj*)instance);
-            // Since we're still in the pinning phase of GC, layouts can't have moved yet,
-            // so there is no forwarding check needed here.
-            if (layout && lockfree_list_node_layout_p(LAYOUT(layout))) {
-                /* A logically-deleted explicitly-pinned lockfree list node pins its
-                 * successor too, since Lisp reconstructs the next node's tagged pointer
-                 * from an untagged pointer currently stored in %NEXT of this node. */
-                lispobj successor = ((struct list_node*)instance)->_node_next;
-                // Be sure to ignore an uninitialized word containing 0.
-                if (successor && fixnump(successor))
-                    pin_exact_root(successor | INSTANCE_POINTER_LOWTAG);
-            }
-        }
-    }
-}
 
 /* Given the slightly asymmetric formulation of page_ends_contiguous_block_p()
  * you might think that it could cause the next page's assertion about start_block_p()
@@ -2270,65 +2248,6 @@ int gencgc_handle_wp_violation(__attribute__((unused)) void* context, void* faul
 void
 unhandled_sigmemoryfault(void __attribute__((unused)) *addr)
 {}
-
-void zero_all_free_ranges() /* called only by gc_and_save() */
-{
-    page_index_t i;
-    // gc_and_save() dumps at the granularity of "backend" pages, not GC pages
-    // so make sure that any extra GC pages are zeroed
-#if BACKEND_PAGE_BYTES > GENCGC_PAGE_BYTES
-    const int gc_pagecount_align = BACKEND_PAGE_BYTES/GENCGC_PAGE_BYTES;
-#else
-    const int gc_pagecount_align = 1;
-#endif
-    page_index_t limit = ALIGN_UP(next_free_page, gc_pagecount_align);
-    for (i = 0; i < limit; i++) {
-        char* start = page_address(i);
-        char* page_end = start + GENCGC_PAGE_BYTES;
-        start += page_bytes_used(i);
-
-#ifdef LISP_FEATURE_WIN32
-        if(!page_bytes_used(i))
-            os_commit_memory(page_address(i), npage_bytes(1));
-#endif
-        memset(start, 0, page_end-start);
-    }
-#if !defined LISP_FEATURE_X86_64 && !defined LISP_FEATURE_SB_THREAD
-    // zero the allocation regions at the start of static-space
-    // (Note x86-64 uses alloc regions in 'struct thread' with or without #+sb-thread)
-    // This gets a spurious warning:
-    //   warning: 'memset' offset [0, 71] is out of the bounds [0, 0] [-Warray-bounds]
-    // which 'volatile' works around.
-    char * volatile region = (char*)STATIC_SPACE_START;
-    bzero((char*)region, 3*sizeof (struct alloc_region));
-#endif
-}
-
-generation_index_t gc_gen_of(lispobj obj, int defaultval) {
-    int page = find_page_index((void*)obj);
-    if (page >= 0) return page_table[page].gen;
-#ifdef LISP_FEATURE_IMMOBILE_SPACE
-    if (immobile_space_p(obj))
-        return immobile_obj_generation(base_pointer(obj));
-#endif
-    return defaultval;
-}
-
-/* Return 1 if 'a' is strictly younger than 'b'.
- * This asserts that 'a' is pinned if in 'from_space' because it is
- * specifically a helper function for scav_code_blob(), where this is
- * called after scavenging the header. So if something didn't get moved
- * out of from_space, then it must have been pinned.
- * So don't call this for anything except that use-case. */
-static inline bool obj_gen_lessp(lispobj obj, generation_index_t b)
-{
-    generation_index_t a = gc_gen_of(obj, ARTIFICIALLY_HIGH_GEN);
-    if (a == from_space) {
-        gc_assert(pinned_p(obj, find_page_index((void*)obj)));
-        a  = new_space;
-    }
-    return ((a==SCRATCH_GENERATION) ? from_space : a) < b;
-}
 
 /* Loosely inspired by the code in 'purify' */
 #define LATERBLOCKSIZE 50000 // arbitrary

@@ -41,8 +41,8 @@ use crate::offsets::{
 };
 use crate::gc_common::{gc_search_space3, page_address};
 use crate::support::{
-    Lispobj, N_WORD_BYTES, header_widetag, instance_layout, is_cons_half, is_lisp_pointer,
-    layout_object, lose, native_pointer, nil, object_size, widetag_of,
+    Lispobj, N_WORD_BYTES, fixnump, header_widetag, instance_layout, is_cons_half,
+    is_lisp_pointer, layout_object, lose, native_pointer, nil, object_size, widetag_of,
 };
 
 const PAGE_TYPE_UNBOXED_U32: c_int = PAGE_TYPE_UNBOXED as c_int;
@@ -2539,6 +2539,121 @@ pub unsafe extern "C" fn scavenge_root_gens(from: c_char) {
             }
             i = last_page + 1;
         }
+    }
+}
+
+/// Pin entries from the thread's explicit *Pinned-Objects* list.
+///
+/// # Safety
+///
+/// TH is a live thread and its TLS pin list is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scan_explicit_pins(th: *mut c_void) {
+    let mut pin_list = unsafe { crate::alloc::read_tls(th, crate::offsets::TLS_PINNED_OBJECTS) };
+    while pin_list != nil() {
+        let cons = native_pointer(pin_list).cast::<Lispobj>();
+        let object = unsafe { *cons.add(crate::offsets::OFFSET_CONS__CAR / N_WORD_BYTES) };
+        unsafe { pin_exact_root(object) };
+        if lowtag_of(object) == INSTANCE_POINTER_LOWTAG {
+            let instance = native_pointer(object);
+            let layout = unsafe { instance_layout(instance) };
+            if layout != 0
+                && unsafe { crate::gc_common::lockfree_list_node_layout_p(layout_object(layout)) }
+            {
+                let successor = unsafe { *instance.cast::<Lispobj>().add(1) };
+                if successor != 0 && fixnump(successor) {
+                    unsafe { pin_exact_root(successor | INSTANCE_POINTER_LOWTAG as Lispobj) };
+                }
+            }
+        }
+        pin_list = unsafe { *cons.add(crate::offsets::OFFSET_CONS__CDR / N_WORD_BYTES) };
+    }
+}
+
+/// The generation containing OBJ, or DEFAULTVAL when it is not a heap object.
+///
+/// # Safety
+///
+/// OBJ is a lispobj and the heap is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_gen_of(obj: Lispobj, defaultval: c_int) -> c_char {
+    let page = crate::gc_common::find_page_index(obj as *mut c_void);
+    if page >= 0 {
+        return unsafe { page_gen(page) };
+    }
+    if crate::support::immobile_space_p(obj) {
+        return unsafe {
+            crate::immobile_space::immobile_obj_generation(
+                crate::immobile_space::base_pointer(obj).cast(),
+            )
+        } as c_char;
+    }
+    defaultval as c_char
+}
+
+const ARTIFICIALLY_HIGH_GEN: c_int = 8;
+
+unsafe fn pinned_p(obj: Lispobj, page: c_int) -> bool {
+    if unsafe { page_single_obj_p(page) } {
+        return false;
+    }
+    let pins = unsafe { *gc_page_pins.add(page as usize) };
+    if pins == 0 {
+        return false;
+    }
+    let addr_lowpart = obj & (GENCGC_PAGE_BYTES as Lispobj - 1);
+    let subpage = addr_lowpart / (GENCGC_PAGE_BYTES as Lispobj / 8);
+    pins & (1u8 << subpage) != 0
+        && unsafe {
+            crate::hopscotch::hopscotch_containsp(
+                core::ptr::addr_of_mut!(pinned_objects),
+                obj,
+            )
+        } != 0
+}
+
+/// True when OBJ is strictly younger than B, treating scratch as oldspace.
+///
+/// # Safety
+///
+/// OBJ must have survived scavenging if it is in from_space.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obj_gen_lessp(obj: Lispobj, b: c_char) -> bool {
+    let mut a = unsafe { gc_gen_of(obj, ARTIFICIALLY_HIGH_GEN) };
+    if a == unsafe { from_space } {
+        debug_assert!(unsafe {
+            pinned_p(obj, crate::gc_common::find_page_index(obj as *mut c_void))
+        });
+        a = unsafe { new_space };
+    }
+    if a as c_int == SCRATCH_GENERATION as c_int {
+        a = unsafe { from_space };
+    }
+    a < b
+}
+
+/// Zero the unused tail of every allocated GC page, including alignment pages
+/// beyond next_free_page that the core dump writes at backend granularity.
+///
+/// # Safety
+///
+/// Called only from gc_and_save, after the heap has stopped changing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zero_all_free_ranges() {
+    let alignment = if crate::genesis::BACKEND_PAGE_BYTES > GENCGC_PAGE_BYTES {
+        (crate::genesis::BACKEND_PAGE_BYTES / GENCGC_PAGE_BYTES) as c_int
+    } else {
+        1
+    };
+    let limit = (unsafe { next_free_page } + alignment - 1) & !(alignment - 1);
+    let mut i = 0;
+    while i < limit {
+        let start = page_address(i);
+        let end = unsafe { start.add(GENCGC_PAGE_BYTES as usize) };
+        let used = unsafe { page_bytes_used(i) };
+        let used_start = unsafe { start.add(used) };
+        unsafe { core::ptr::write_bytes(used_start, 0, end.offset_from(used_start) as usize) };
+        i += 1;
     }
 }
 

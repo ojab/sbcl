@@ -490,7 +490,7 @@ fn follow_fp(ptr: Lispobj) -> Lispobj {
     }
 }
 
-unsafe fn base_pointer(ptr: Lispobj) -> *mut Lispobj {
+pub(crate) unsafe fn base_pointer(ptr: Lispobj) -> *mut Lispobj {
     // SAFETY: PTR is a Lisp pointer.
     unsafe {
         let base = native_pointer(ptr) as *mut Lispobj;
