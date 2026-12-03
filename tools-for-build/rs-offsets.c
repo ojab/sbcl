@@ -446,6 +446,12 @@ int main(void)
     printf("#define RUST_HASHTABLE_WEAKP_MASK %d\n", 8);
     printf("#define RUST_HASHTABLE_WEAKNESS_SHIFT %d\n", 6);
     printf("#define RUST_SINGLE_OBJECT_FLAG %d\n", SINGLE_OBJECT_FLAG);
+    printf("#define RUST_OPEN_REGION_PAGE_FLAG %d\n", OPEN_REGION_PAGE_FLAG);
+    printf("#define RUST_FREE_PAGE_FLAG %d\n", FREE_PAGE_FLAG);
+    printf("#define RUST_MAX_CONSES_PER_PAGE %d\n", MAX_CONSES_PER_PAGE);
+    printf("#define RUST_GENCGC_PAGE_WORDS %d\n", GENCGC_PAGE_WORDS);
+    printf("#define RUST_GENCGC_ALLOC_GRANULARITY %lu\n", (unsigned long)GENCGC_ALLOC_GRANULARITY);
+    printf("#define RUST_SCRATCH_GENERATION %d\n", SCRATCH_GENERATION);
     OFFSET(interrupt_data, pending_signal);
     OFFSET(interrupt_data, pending_info);
     printf("#define RUST_NSIG %d\n", NSIG);

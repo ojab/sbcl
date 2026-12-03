@@ -1,0 +1,843 @@
+//! gencgc.c: page allocation for the generational collector.
+//!
+//! This file starts the gencgc port with the allocation-region machinery.
+//! The rest of gencgc.c remains in the C remainder until its groups move
+//! here; see GNUmakefile.
+
+#![cfg(all(
+    lisp_feature_linux,
+    lisp_feature_x86_64,
+    lisp_feature_sb_thread,
+    lisp_feature_generational,
+    lisp_feature_immobile_space,
+    lisp_feature_relocatable_static_space,
+    not(lisp_feature_sb_safepoint),
+    not(lisp_feature_mark_region_gc)
+))]
+// TODO: wrap the remaining unsafe operations in explicit blocks.
+#![allow(unsafe_op_in_unsafe_fn)]
+
+use core::ffi::{c_char, c_int, c_void};
+
+use crate::genesis::{
+    CONS_SIZE, GENCGC_CARD_BYTES, GENCGC_PAGE_BYTES, GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT,
+    HIGHEST_NORMAL_GENERATION,
+};
+use crate::offsets::{
+    FREE_PAGE_FLAG, GENCGC_PAGE_WORDS, LARGE_OBJECT_SIZE, MAX_CONSES_PER_PAGE,
+    NUM_GENERATIONS, OFFSET_ALLOC_REGION__END_ADDR, OFFSET_ALLOC_REGION__FREE_POINTER,
+    OFFSET_ALLOC_REGION__START_ADDR, OFFSET_EXTRA_THREAD_DATA__CONS_PAGE_HINT,
+    OFFSET_EXTRA_THREAD_DATA__MIXED_PAGE_HINT, OFFSET_GENERATION__BYTES_ALLOCATED,
+    OFFSET_PAGE__GEN, OFFSET_PAGE__SCAN_START_OFFSET_, OFFSET_PAGE__TYPE,
+    OFFSET_PAGE__WORDS_USED, OPEN_REGION_PAGE_FLAG, PAGE_TYPE_BOXED, PAGE_TYPE_CODE,
+    PAGE_TYPE_CONS, PAGE_TYPE_MASK, PAGE_TYPE_MIXED, PAGE_TYPE_SMALL_MIXED,
+    PAGE_TYPE_UNBOXED, PAGE_WORDS_USED_MASK, SINGLE_OBJECT_FLAG, SIZEOF_GENERATION,
+    SIZEOF_PAGE, WORD_SHIFT,
+};
+use crate::gc_common::page_address;
+use crate::support::{Lispobj, N_WORD_BYTES, lose};
+
+const PAGE_TYPE_UNBOXED_U32: c_int = PAGE_TYPE_UNBOXED as c_int;
+const PAGE_TYPE_BOXED_U32: c_int = PAGE_TYPE_BOXED as c_int;
+const PAGE_TYPE_MIXED_U32: c_int = PAGE_TYPE_MIXED as c_int;
+const PAGE_TYPE_SMALL_MIXED_U32: c_int = PAGE_TYPE_SMALL_MIXED as c_int;
+const PAGE_TYPE_CONS_U32: c_int = PAGE_TYPE_CONS as c_int;
+const PAGE_TYPE_CODE_U32: c_int = PAGE_TYPE_CODE as c_int;
+const OPEN_REGION_FLAG: c_int = OPEN_REGION_PAGE_FLAG as c_int;
+const SINGLE_FLAG: c_int = SINGLE_OBJECT_FLAG as c_int;
+const NUM_NEW_AREAS: usize = 512;
+
+unsafe extern "C" {
+    fn sb_current_thread() -> *mut c_void;
+    fn page_cards_all_marked_nonsticky(page: c_int) -> c_int;
+    fn gc_heap_exhausted_error_or_lose(available: isize, requested: isize) -> !;
+}
+
+unsafe extern "C" {
+    static mut page_table: *mut u8;
+    static mut page_table_pages: c_int;
+    static mut gc_page_pins: *mut u8;
+    static mut gc_active_p: bool;
+    static mut bytes_allocated: usize;
+    static mut gc_card_mark: *mut u8;
+    static mut gc_card_table_mask: isize;
+}
+
+#[repr(C)]
+pub struct AllocRegion {
+    pub free_pointer: *mut c_void,
+    pub end_addr: *mut c_void,
+    pub start_addr: *mut c_void,
+}
+
+#[unsafe(no_mangle)]
+pub static mut gc_alloc_region: [AllocRegion; 6] = [const {
+    AllocRegion {
+        free_pointer: core::ptr::null_mut(),
+        end_addr: core::ptr::null_mut(),
+        start_addr: core::ptr::null_mut(),
+    }
+}; 6];
+
+#[unsafe(no_mangle)]
+pub static mut generations: [u64; NUM_GENERATIONS * SIZEOF_GENERATION / 8] =
+    [0; NUM_GENERATIONS * SIZEOF_GENERATION / 8];
+
+#[unsafe(no_mangle)]
+pub static mut next_free_page: c_int = 0;
+
+#[unsafe(no_mangle)]
+pub static mut gencgc_oldest_gen_to_gc: c_char = HIGHEST_NORMAL_GENERATION as c_char;
+
+#[unsafe(no_mangle)]
+pub static mut gc_alloc_generation: c_char = 0;
+static mut ALLOC_START_PAGES: [c_int; 8] = [0; 8];
+static mut MAX_ALLOC_START_PAGE: c_int = 0;
+
+#[unsafe(no_mangle)]
+pub static mut gencgc_alloc_start_page: c_int = 0;
+
+#[unsafe(no_mangle)]
+pub static mut free_pages_lock: libc::pthread_mutex_t = libc::PTHREAD_MUTEX_INITIALIZER;
+
+#[unsafe(no_mangle)]
+pub static mut record_new_regions_below: c_int = 0;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NewArea {
+    page: c_int,
+    offset: usize,
+    size: usize,
+}
+
+#[unsafe(no_mangle)]
+static mut new_areas: *mut NewArea = core::ptr::null_mut();
+#[unsafe(no_mangle)]
+static mut new_areas_index: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut new_areas_index_hwm: c_int = 0;
+#[unsafe(no_mangle)]
+pub static mut new_unboxed_areas: c_int = 0;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn acquire_gc_page_table_lock() {
+    // SAFETY: the lock is initialized statically.
+    unsafe {
+        libc::pthread_mutex_lock(core::ptr::addr_of_mut!(free_pages_lock));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn release_gc_page_table_lock() {
+    // SAFETY: the lock is initialized statically.
+    unsafe {
+        libc::pthread_mutex_unlock(core::ptr::addr_of_mut!(free_pages_lock));
+    }
+}
+
+unsafe fn acquire_free_pages_lock() {
+    acquire_gc_page_table_lock();
+}
+unsafe fn release_free_pages_lock() {
+    release_gc_page_table_lock();
+}
+
+#[inline]
+unsafe fn page_ptr(page: c_int) -> *mut u8 {
+    unsafe { page_table.add(page as usize * SIZEOF_PAGE) }
+}
+
+unsafe fn page_type_of(page: c_int) -> u8 {
+    unsafe { *page_ptr(page).add(OFFSET_PAGE__TYPE) }
+}
+
+unsafe fn set_page_type(page: c_int, value: u8) {
+    unsafe { *page_ptr(page).add(OFFSET_PAGE__TYPE) = value };
+}
+
+unsafe fn page_gen(page: c_int) -> c_char {
+    unsafe { *page_ptr(page).add(OFFSET_PAGE__GEN).cast::<c_char>() }
+}
+
+unsafe fn set_page_gen(page: c_int, value: c_char) {
+    unsafe { *page_ptr(page).add(OFFSET_PAGE__GEN).cast::<c_char>() = value };
+}
+
+unsafe fn page_words_used(page: c_int) -> usize {
+    let word = unsafe { page_ptr(page).add(OFFSET_PAGE__WORDS_USED).cast::<u16>().read_unaligned() };
+    ((word & PAGE_WORDS_USED_MASK as u16) >> PAGE_WORDS_USED_MASK.trailing_zeros()) as usize
+}
+
+unsafe fn page_bytes_used(page: c_int) -> usize {
+    unsafe { page_words_used(page) << WORD_SHIFT }
+}
+
+unsafe fn set_page_bytes_used(page: c_int, value: usize) {
+    let slot = unsafe { page_ptr(page).add(OFFSET_PAGE__WORDS_USED).cast::<u16>() };
+    let old = unsafe { slot.read_unaligned() };
+    let mask = PAGE_WORDS_USED_MASK as u16;
+    unsafe {
+        slot.write_unaligned(
+            (old & !mask)
+                | ((((value >> WORD_SHIFT) as u16) << PAGE_WORDS_USED_MASK.trailing_zeros()) & mask),
+        )
+    };
+}
+
+unsafe fn page_free_p(page: c_int) -> bool {
+    unsafe { page_type_of(page) as u32 == FREE_PAGE_FLAG as u32 }
+}
+
+unsafe fn page_starts_contiguous_block_p(page: c_int) -> bool {
+    unsafe { page_ptr(page).add(OFFSET_PAGE__SCAN_START_OFFSET_).cast::<u32>().read_unaligned() == 0 }
+}
+
+unsafe fn set_page_scan_start_offset(page: c_int, offset: usize) {
+    let scaled = if offset != 0 && offset.is_multiple_of(GENCGC_PAGE_BYTES as usize) {
+        (offset >> (GENCGC_PAGE_SHIFT as usize - 1)) | 1
+    } else {
+        offset >> WORD_SHIFT
+    };
+    let scaled = scaled.min(u32::MAX as usize) as u32;
+    unsafe {
+        page_ptr(page).add(OFFSET_PAGE__SCAN_START_OFFSET_).cast::<u32>().write_unaligned(scaled)
+    };
+}
+
+unsafe fn page_scan_start_offset(page: c_int) -> usize {
+    let raw = unsafe {
+        page_ptr(page).add(OFFSET_PAGE__SCAN_START_OFFSET_).cast::<u32>().read_unaligned()
+    };
+    if raw != u32::MAX {
+        return ((raw & !1) as usize)
+            << if raw & 1 != 0 { GENCGC_PAGE_SHIFT as usize - 1 } else { WORD_SHIFT };
+    }
+    let mut total = 0usize;
+    loop {
+        let index = page - total as c_int;
+        let value = unsafe {
+            page_ptr(index).add(OFFSET_PAGE__SCAN_START_OFFSET_).cast::<u32>().read_unaligned()
+        };
+        total += (value >> 1) as usize;
+        if value != u32::MAX {
+            return total << GENCGC_PAGE_SHIFT;
+        }
+    }
+}
+
+fn boxed_type_p(page_type: c_int) -> bool {
+    page_type & PAGE_TYPE_MASK as c_int > PAGE_TYPE_UNBOXED_U32
+}
+
+fn is_code_type(page_type: c_int) -> bool {
+    page_type & PAGE_TYPE_MASK as c_int == PAGE_TYPE_CODE_U32
+}
+
+#[inline]
+unsafe fn region_field(region: *mut u8, offset: usize) -> *mut c_void {
+    unsafe { *(region.add(offset).cast::<*mut c_void>()) }
+}
+
+#[inline]
+unsafe fn set_region_field(region: *mut u8, offset: usize, value: *mut c_void) {
+    unsafe { *(region.add(offset).cast::<*mut c_void>()) = value };
+}
+
+unsafe fn region_start(region: *mut u8) -> *mut c_void {
+    unsafe { region_field(region, OFFSET_ALLOC_REGION__START_ADDR) }
+}
+
+unsafe fn region_end(region: *mut u8) -> *mut c_void {
+    unsafe { region_field(region, OFFSET_ALLOC_REGION__END_ADDR) }
+}
+
+unsafe fn region_free(region: *mut u8) -> *mut c_void {
+    unsafe { region_field(region, OFFSET_ALLOC_REGION__FREE_POINTER) }
+}
+
+unsafe fn set_region_start(region: *mut u8, value: *mut c_void) {
+    unsafe { set_region_field(region, OFFSET_ALLOC_REGION__START_ADDR, value) };
+}
+
+unsafe fn set_region_end(region: *mut u8, value: *mut c_void) {
+    unsafe { set_region_field(region, OFFSET_ALLOC_REGION__END_ADDR, value) };
+}
+
+unsafe fn set_region_free(region: *mut u8, value: *mut c_void) {
+    unsafe { set_region_field(region, OFFSET_ALLOC_REGION__FREE_POINTER, value) };
+}
+
+unsafe fn add_generation_bytes(generation: c_char, bytes: usize) {
+    let base = core::ptr::addr_of_mut!(generations).cast::<u8>();
+    let slot = unsafe {
+        base.add(generation as usize * SIZEOF_GENERATION + OFFSET_GENERATION__BYTES_ALLOCATED)
+            .cast::<u64>()
+    };
+    unsafe { *slot += bytes as u64 };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reset_page_flags(page: c_int) {
+    unsafe {
+        page_ptr(page).add(OFFSET_PAGE__SCAN_START_OFFSET_).cast::<u32>().write_unaligned(0);
+        set_page_type(page, FREE_PAGE_FLAG as u8);
+        *gc_page_pins.add(page as usize) = 0;
+        let card = (page_address(page) as usize >> GENCGC_CARD_SHIFT)
+            & gc_card_table_mask as usize;
+        for i in 0..(GENCGC_PAGE_BYTES / GENCGC_CARD_BYTES) as usize {
+            *gc_card_mark.add(card + i) = 0;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ext_find_page_index(addr: *mut c_void) -> c_int {
+    crate::gc_common::find_page_index(addr)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn get_alloc_start_page(page_type: u32) -> c_int {
+    debug_assert!(page_type <= 7, "bad page type");
+    if page_type > 7 {
+        lose(b"bad page_type\\0");
+    }
+    let global_start = unsafe { ALLOC_START_PAGES[page_type as usize] };
+    let thread = unsafe { sb_current_thread() };
+    if !thread.is_null() {
+        let extra = unsafe {
+            thread.add(crate::globals::dynamic_values_bytes as usize)
+        };
+        let (offset, applies) = match page_type as c_int {
+            PAGE_TYPE_MIXED_U32 => (OFFSET_EXTRA_THREAD_DATA__MIXED_PAGE_HINT, true),
+            PAGE_TYPE_CONS_U32 => (OFFSET_EXTRA_THREAD_DATA__CONS_PAGE_HINT, true),
+            _ => (0, false),
+        };
+        if applies {
+            let hint = unsafe { extra.add(offset).cast::<c_int>().read_unaligned() };
+            if hint > 0 && hint <= global_start {
+                unsafe { extra.add(offset).cast::<c_int>().write_unaligned(-1) };
+                return hint;
+            }
+        }
+    }
+    global_start
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn set_alloc_start_page(page_type: u32, page: c_int) {
+    debug_assert!(page_type <= 7, "bad page type");
+    if page_type > 7 {
+        lose(b"bad page_type\\0");
+    }
+    unsafe {
+        if page > MAX_ALLOC_START_PAGE {
+            MAX_ALLOC_START_PAGE = page;
+        }
+        ALLOC_START_PAGES[page_type as usize] = page;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reset_alloc_start_pages() {
+    let initial = unsafe { gencgc_alloc_start_page };
+    unsafe {
+        ALLOC_START_PAGES = [initial; 8];
+        MAX_ALLOC_START_PAGE = initial;
+    }
+}
+
+unsafe fn page_extensible_p(index: c_int, generation: c_char, page_type: c_int) -> bool {
+    let attributes = unsafe { *page_ptr(index).add(OFFSET_PAGE__TYPE).cast::<i16>() };
+    let expected = ((generation as i16) << 8) | page_type as i16;
+    attributes == expected
+        && unsafe { page_cards_all_marked_nonsticky(index) } != 0
+}
+
+unsafe fn find_single_page(page_type: c_int, nbytes: isize, generation: c_char) -> c_int {
+    let mut page = unsafe { ALLOC_START_PAGES[page_type as usize] };
+    let usage_allowance = if page_type == PAGE_TYPE_CONS_U32 {
+        debug_assert!(nbytes <= crate::offsets::CONS_PAGE_USABLE_BYTES as isize);
+        (CONS_SIZE as isize * MAX_CONSES_PER_PAGE as isize) - (nbytes >> WORD_SHIFT)
+    } else {
+        debug_assert!(page_type == PAGE_TYPE_SMALL_MIXED_U32);
+        GENCGC_PAGE_BYTES as isize / N_WORD_BYTES as isize - (nbytes >> WORD_SHIFT)
+    };
+    while page < unsafe { page_table_pages } {
+        if unsafe { page_words_used(page) as isize <= usage_allowance }
+            && (unsafe { page_free_p(page) }
+                || unsafe { page_extensible_p(page, generation, page_type) })
+        {
+            return page;
+        }
+        page += 1;
+    }
+    let mut min_used = GENCGC_PAGE_WORDS as isize;
+    page = unsafe { ALLOC_START_PAGES[page_type as usize] };
+    while page < unsafe { page_table_pages } {
+        let used = unsafe { page_words_used(page) as isize };
+        if used < min_used && unsafe { page_extensible_p(page, generation, page_type) } {
+            min_used = used;
+        }
+        page += 1;
+    }
+    let mut bytes_avail = if page_type == PAGE_TYPE_CONS_U32 {
+        crate::offsets::CONS_PAGE_USABLE_BYTES as isize - (min_used << WORD_SHIFT)
+    } else {
+        GENCGC_PAGE_BYTES as isize - (min_used << WORD_SHIFT)
+    };
+    if bytes_avail < 0 {
+        bytes_avail = 0;
+    }
+    unsafe { gc_heap_exhausted_error_or_lose(bytes_avail, nbytes) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_alloc_new_region(
+    nbytes: isize,
+    page_type: c_int,
+    alloc_region: *mut u8,
+    unlock: c_int,
+) -> *mut c_void {
+    debug_assert!(unsafe { region_start(alloc_region).is_null() }, "region must be closed");
+    if page_type == PAGE_TYPE_CONS_U32 || page_type == PAGE_TYPE_SMALL_MIXED_U32 {
+        debug_assert!(unlock == 0, "single-page region must not unlock");
+        let page = unsafe { find_single_page(page_type, nbytes, gc_alloc_generation) };
+        if page + 1 > unsafe { next_free_page } {
+            unsafe { next_free_page = page + 1 };
+        }
+        unsafe {
+            set_page_gen(page, gc_alloc_generation);
+            set_page_type(page, (OPEN_REGION_FLAG | page_type) as u8);
+        }
+        if unsafe { page_words_used(page) } == 0 {
+            unsafe { crate::gc_common::prepare_pages(true, page, page, page_type, gc_alloc_generation) };
+        }
+        debug_assert!(unsafe {
+            page_scan_start_offset(page) == 0
+        });
+        let start = unsafe { page_address(page).add(page_bytes_used(page)) };
+        let end = if page_type == PAGE_TYPE_CONS_U32 {
+            unsafe { page_address(page).add(crate::offsets::CONS_PAGE_USABLE_BYTES).cast() }
+        } else {
+            {
+                let start_addr = start as usize;
+                let aligned = start_addr & !(GENCGC_CARD_BYTES as usize - 1);
+                (aligned + GENCGC_CARD_BYTES as usize) as *mut c_void
+            }
+        };
+        unsafe {
+            set_region_start(alloc_region, start.cast());
+            set_region_end(alloc_region, end);
+            set_region_free(alloc_region, start.cast());
+        }
+        debug_assert_eq!({ crate::gc_common::find_page_index(start.cast()) }, page);
+        return unsafe { region_free(alloc_region) };
+    }
+
+    let mut first_page = unsafe { get_alloc_start_page(page_type as u32) };
+    let last_page = unsafe {
+        gc_find_freeish_pages(
+            &mut first_page,
+            nbytes,
+            (if nbytes >= GENCGC_PAGE_BYTES as isize { SINGLE_FLAG } else { 0 })
+                | page_type,
+            gc_alloc_generation,
+        )
+    };
+    let start = unsafe { page_address(first_page).add(page_bytes_used(first_page)) };
+    unsafe {
+        set_region_start(alloc_region, start.cast());
+        set_region_free(alloc_region, start.cast());
+        set_region_end(alloc_region, page_address(last_page + 1).cast());
+    }
+    debug_assert_eq!({ crate::gc_common::find_page_index(start.cast()) }, first_page);
+    if unsafe { page_words_used(first_page) } != 0 {
+        debug_assert_eq!(unsafe { page_type_of(first_page) as c_int }, page_type);
+        let generation = unsafe { gc_alloc_generation };
+        debug_assert_eq!(unsafe { page_gen(first_page) }, generation);
+    } else {
+        unsafe { set_page_gen(first_page, gc_alloc_generation) };
+    }
+    unsafe { set_page_type(first_page, (OPEN_REGION_FLAG | page_type) as u8) };
+    let mut i = first_page + 1;
+    while i <= last_page {
+        unsafe {
+            set_page_type(i, (OPEN_REGION_FLAG | page_type) as u8);
+            set_page_gen(i, gc_alloc_generation);
+            set_page_scan_start_offset(i, page_address(i) as usize - start as usize);
+        }
+        i += 1;
+    }
+    if unlock != 0 {
+        unsafe { release_free_pages_lock() };
+    }
+    let mut first = first_page;
+    if unsafe { page_words_used(first_page) } != 0 {
+        first += 1;
+    }
+    if first <= last_page {
+        unsafe { crate::gc_common::prepare_pages(true, first, last_page, page_type, gc_alloc_generation) };
+    }
+    unsafe { region_free(alloc_region) }
+}
+
+#[inline]
+fn npage_bytes(npages: c_int) -> usize {
+    GENCGC_PAGE_BYTES as usize * npages as usize
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn add_new_area(first_page: c_int, offset: usize, size: usize) {
+    if first_page >= unsafe { record_new_regions_below } {
+        return;
+    }
+    let index = unsafe { new_areas_index };
+    if index as usize >= NUM_NEW_AREAS {
+        return;
+    }
+    let new_area_start = npage_bytes(first_page) + offset;
+    let mut i = index - 1;
+    let mut c = 0;
+    while i >= 0 && c < 8 {
+        let area = unsafe { *new_areas.add(i as usize) };
+        let area_end = npage_bytes(area.page) + area.offset + area.size;
+        if new_area_start == area_end {
+            unsafe { (*new_areas.add(i as usize)).size += size };
+            return;
+        }
+        i -= 1;
+        c += 1;
+    }
+    let slot = unsafe { new_areas.add(index as usize) };
+    unsafe {
+        (*slot).page = first_page;
+        (*slot).offset = offset;
+        (*slot).size = size;
+        new_areas_index = index + 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_close_region(alloc_region: *mut u8, page_type: c_int) { {
+    let first_page = { crate::gc_common::find_page_index(region_start(alloc_region)) };
+    let mut type_ = { page_type_of(first_page) as c_int };
+    debug_assert!(type_ & OPEN_REGION_FLAG != 0);
+    let page_base = { page_address(first_page) };
+    let orig_first_page_bytes_used = { page_bytes_used(first_page) };
+    debug_assert_eq!({ region_start(alloc_region) }, page_base.add(orig_first_page_bytes_used).cast());
+    type_ ^= OPEN_REGION_FLAG;
+    set_page_type(first_page, type_ as u8);
+
+    let mut next_page = first_page + 1;
+    let free_pointer = { region_free(alloc_region) };
+    if free_pointer != { region_start(alloc_region) } {
+        if orig_first_page_bytes_used == 0 {
+            debug_assert!({ page_starts_contiguous_block_p(first_page) });
+        }
+        debug_assert_eq!({ page_type_of(first_page) as c_int }, page_type);
+        debug_assert_eq!({ page_gen(first_page) }, { gc_alloc_generation });
+        let mut bytes_used = free_pointer as usize - page_base as usize;
+        let mut more = bytes_used > GENCGC_PAGE_BYTES as usize;
+        if more {
+            bytes_used = GENCGC_PAGE_BYTES as usize;
+        }
+        set_page_bytes_used(first_page, bytes_used);
+        let mut region_size = bytes_used - orig_first_page_bytes_used;
+        while more {
+            debug_assert_eq!(
+                { page_type_of(next_page) as c_int },
+                (OPEN_REGION_FLAG) | page_type
+            );
+            set_page_type(next_page, ({ page_type_of(next_page) } as c_int ^ OPEN_REGION_FLAG) as u8);
+            debug_assert_eq!({ page_words_used(next_page) }, 0);
+            debug_assert_eq!({ page_gen(next_page) }, { gc_alloc_generation });
+            let page_base = { page_address(next_page) };
+            debug_assert_eq!(
+                { page_scan_start_offset(next_page) },
+                page_base as usize - { region_start(alloc_region) } as usize
+            );
+            bytes_used = free_pointer as usize - page_base as usize;
+            more = bytes_used > GENCGC_PAGE_BYTES as usize;
+            if more {
+                bytes_used = GENCGC_PAGE_BYTES as usize;
+            }
+            set_page_bytes_used(next_page, bytes_used);
+            region_size += bytes_used;
+            next_page += 1;
+        }
+        debug_assert_eq!(
+            free_pointer as usize - { region_start(alloc_region) } as usize,
+            region_size
+        );
+        {
+            bytes_allocated += region_size;
+            add_generation_bytes(gc_alloc_generation, region_size);
+            set_alloc_start_page(page_type as u32, next_page - 1);
+        }
+        if boxed_type_p(page_type) {
+            add_new_area(first_page, orig_first_page_bytes_used, region_size);
+        } else {
+            new_unboxed_areas = 1;
+        }
+    } else if orig_first_page_bytes_used == 0 {
+        reset_page_flags(first_page);
+    }
+
+    let region_last_page =
+        { crate::gc_common::find_page_index(region_end(alloc_region).cast::<u8>().sub(1).cast()) };
+    while next_page <= region_last_page {
+        debug_assert_eq!({ page_words_used(next_page) }, 0);
+        reset_page_flags(next_page);
+        next_page += 1;
+    }
+    {
+        set_region_free(alloc_region, 0x1000 as *mut c_void);
+        set_region_end(alloc_region, 0x1000 as *mut c_void);
+        set_region_start(alloc_region, core::ptr::null_mut());
+    }
+}}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_alloc_large(nbytes: isize, page_type: c_int) -> *mut c_void {
+    let mut page_type = page_type;
+    if page_type == PAGE_TYPE_BOXED_U32 || page_type == PAGE_TYPE_SMALL_MIXED_U32 {
+        page_type = PAGE_TYPE_MIXED_U32;
+    }
+    let locked = !unsafe { gc_active_p };
+    if locked {
+        unsafe { acquire_free_pages_lock() };
+    }
+    let mut first_page = unsafe { MAX_ALLOC_START_PAGE };
+    let last_page = unsafe {
+        gc_find_freeish_pages(
+            &mut first_page,
+            nbytes,
+            SINGLE_FLAG | page_type,
+            gc_alloc_generation,
+        )
+    };
+    unsafe { MAX_ALLOC_START_PAGE = last_page };
+    let mut page = first_page;
+    while page <= last_page {
+        debug_assert_eq!(unsafe { page_words_used(page) }, 0);
+        unsafe {
+            set_page_type(page, (SINGLE_FLAG | page_type) as u8);
+            set_page_gen(page, gc_alloc_generation);
+        }
+        page += 1;
+    }
+    let nwords = nbytes as usize >> WORD_SHIFT;
+    let addr = { page_address(first_page) };
+    unsafe { *addr.cast::<Lispobj>() = make_filler_header(nwords) };
+    let mut scan_start_offset = 0usize;
+    page = first_page;
+    while page < last_page {
+        unsafe {
+            set_page_scan_start_offset(page, scan_start_offset);
+            set_page_bytes_used(page, GENCGC_PAGE_BYTES as usize);
+        }
+        scan_start_offset += GENCGC_PAGE_BYTES as usize;
+        page += 1;
+    }
+    let final_bytes_used = nbytes as usize - scan_start_offset;
+    unsafe {
+        set_page_scan_start_offset(last_page, scan_start_offset);
+        set_page_bytes_used(last_page, final_bytes_used);
+        bytes_allocated += nbytes as usize;
+        add_generation_bytes(gc_alloc_generation, nbytes as usize);
+    }
+    if locked {
+        unsafe { release_free_pages_lock() };
+    }
+    unsafe { crate::gc_common::prepare_pages(false, first_page, last_page, page_type, gc_alloc_generation) };
+    if boxed_type_p(page_type) {
+        unsafe { add_new_area(first_page, 0, nbytes as usize) };
+    } else {
+        unsafe { new_unboxed_areas = 1 };
+    }
+    unsafe { *addr.cast::<Lispobj>() = 0 };
+    addr.cast()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_find_freeish_pages(
+    restart_page_ptr: *mut c_int,
+    nbytes: isize,
+    page_type: c_int,
+    generation: c_char,
+) -> c_int {
+    debug_assert!(nbytes >= 0);
+    let mut most_bytes_found_from = 0;
+    let mut most_bytes_found_to = 0;
+    let mut first_page = unsafe { *restart_page_ptr };
+    let nbytes_goal = nbytes;
+    let mut bytes_found: isize;
+    let mut most_bytes_found = 0isize;
+    let multi_object = page_type & SINGLE_FLAG == 0;
+    let page_type = page_type & !(SINGLE_FLAG);
+    while first_page < unsafe { page_table_pages } {
+        if unsafe { page_free_p(first_page) } {
+            debug_assert_eq!(unsafe { page_words_used(first_page) }, 0);
+            bytes_found = GENCGC_PAGE_BYTES as isize;
+        } else if multi_object {
+            bytes_found = GENCGC_PAGE_BYTES as isize
+                - unsafe { page_bytes_used(first_page) } as isize;
+            if bytes_found <= 0
+                || !unsafe { page_extensible_p(first_page, generation, page_type) }
+            {
+                first_page += 1;
+                continue;
+            }
+            if bytes_found < nbytes && !is_code_type(page_type) {
+                if bytes_found > most_bytes_found {
+                    most_bytes_found = bytes_found;
+                }
+                first_page += 1;
+                continue;
+            }
+        } else {
+            first_page += 1;
+            continue;
+        }
+        let mut last_page = first_page + 1;
+        while bytes_found < nbytes_goal
+            && unsafe { page_free_p(last_page) }
+            && last_page < unsafe { page_table_pages }
+        {
+            bytes_found += GENCGC_PAGE_BYTES as isize;
+            debug_assert_eq!(unsafe { page_words_used(last_page) }, 0);
+            last_page += 1;
+        }
+        if bytes_found > most_bytes_found {
+            most_bytes_found = bytes_found;
+            most_bytes_found_from = first_page;
+            most_bytes_found_to = last_page;
+        }
+        if bytes_found >= nbytes_goal {
+            break;
+        }
+        first_page = last_page;
+    }
+    let restart_page = first_page + 1;
+    if most_bytes_found < nbytes {
+        debug_assert!(restart_page >= unsafe { page_table_pages });
+        unsafe { gc_heap_exhausted_error_or_lose(most_bytes_found, nbytes) };
+    }
+    debug_assert!(most_bytes_found_to != 0);
+    if most_bytes_found_to > unsafe { next_free_page } {
+        unsafe { next_free_page = most_bytes_found_to };
+    }
+    unsafe { *restart_page_ptr = most_bytes_found_from };
+    most_bytes_found_to - 1
+}
+
+unsafe fn new_region(region: *mut u8, nbytes: isize, page_type: c_int) -> *mut c_void {
+    if !unsafe { region_start(region) }.is_null() {
+        unsafe { gc_close_region(region, page_type) };
+    }
+    let new_obj = unsafe { gc_alloc_new_region(nbytes, page_type, region, 0) };
+    unsafe { set_region_free(region, new_obj.cast::<u8>().offset(nbytes).cast()) };
+    debug_assert!(unsafe { region_free(region) } <= unsafe { region_end(region) });
+    new_obj
+}
+
+#[inline]
+fn align_down(value: usize, alignment: usize) -> usize {
+    value & !(alignment - 1)
+}
+
+#[inline]
+fn align_up(value: usize, alignment: usize) -> usize {
+    (value + alignment - 1) & !(alignment - 1)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn collector_alloc_fallback(
+    region: *mut u8,
+    nbytes: isize,
+    page_type: c_int,
+) -> *mut c_void {
+    if nbytes >= LARGE_OBJECT_SIZE as isize {
+        return unsafe { gc_alloc_large(nbytes, page_type) };
+    }
+    if page_type != PAGE_TYPE_SMALL_MIXED_U32 {
+        return unsafe { new_region(region, nbytes, page_type) };
+    }
+
+    const SMALL_MIXED_NWORDS_LIMIT: isize = 10;
+    const SMALL_MIXED_NBYTES_LIMIT: isize =
+        SMALL_MIXED_NWORDS_LIMIT * N_WORD_BYTES as isize;
+    if nbytes > GENCGC_CARD_BYTES as isize {
+        return unsafe { new_region(mixed_region(), nbytes, PAGE_TYPE_MIXED_U32) };
+    }
+    if unsafe { region_start(region) }.is_null() {
+        let request = if nbytes > SMALL_MIXED_NBYTES_LIMIT {
+            SMALL_MIXED_NBYTES_LIMIT
+        } else {
+            nbytes
+        };
+        let new_obj = unsafe { gc_alloc_new_region(request, page_type, region, 0) };
+        let new_freeptr = new_obj.cast::<u8>().wrapping_offset(nbytes);
+        if new_freeptr <= unsafe { region_end(region) }.cast() {
+            unsafe { set_region_free(region, new_freeptr.cast()) };
+            return new_obj;
+        }
+    }
+    let fpi = unsafe { crate::gc_common::find_page_index(region_start(region)) };
+    let lpi = unsafe {
+        crate::gc_common::find_page_index(region_end(region).cast::<u8>().sub(1).cast())
+    };
+    debug_assert_eq!(fpi, lpi);
+    debug_assert!(unsafe { page_type_of(fpi) as c_int & OPEN_REGION_FLAG } != 0);
+    let mut page_base = align_down(unsafe { region_start(region) } as usize, GENCGC_PAGE_BYTES as usize);
+    let mut next_card = align_up(unsafe { region_free(region) } as usize, GENCGC_CARD_BYTES as usize);
+    if next_card < page_base + GENCGC_PAGE_BYTES as usize {
+        let fill_nbytes = next_card as isize - unsafe { region_free(region) } as isize;
+        if fill_nbytes != 0 {
+            let fill_nwords = fill_nbytes >> WORD_SHIFT;
+            if fill_nwords >= SMALL_MIXED_NWORDS_LIMIT {
+                return unsafe { new_region(mixed_region(), nbytes, PAGE_TYPE_MIXED_U32) };
+            }
+            unsafe { *region_free(region).cast::<Lispobj>() = make_filler_header(fill_nwords as usize) };
+        }
+        unsafe { set_region_end(region, (next_card + GENCGC_CARD_BYTES as usize) as *mut c_void) };
+        let new_obj = next_card as *mut c_void;
+        unsafe { set_region_free(region, (next_card as isize + nbytes) as *mut c_void) };
+        debug_assert!(unsafe { region_free(region) } <= unsafe { region_end(region) });
+        return new_obj;
+    }
+    if nbytes > SMALL_MIXED_NBYTES_LIMIT {
+        return unsafe { new_region(mixed_region(), nbytes, PAGE_TYPE_MIXED_U32) };
+    }
+    if !unsafe { region_start(region) }.is_null() {
+        unsafe { gc_close_region(region, page_type) };
+    }
+    let mut new_obj = unsafe { gc_alloc_new_region(nbytes, page_type, region, 0) };
+    let new_freeptr = new_obj.cast::<u8>().wrapping_offset(nbytes);
+    if new_freeptr <= unsafe { region_end(region) }.cast() {
+        unsafe { set_region_free(region, new_freeptr.cast()) };
+    } else {
+        next_card = align_up(new_obj as usize, GENCGC_CARD_BYTES as usize);
+        page_base = align_down(unsafe { region_start(region) } as usize, GENCGC_PAGE_BYTES as usize);
+        debug_assert!(next_card < page_base + GENCGC_PAGE_BYTES as usize);
+        let fill_nbytes = next_card as isize - new_obj as isize;
+        if fill_nbytes != 0 {
+            let fill_nwords = fill_nbytes >> WORD_SHIFT;
+            unsafe { *region_free(region).cast::<Lispobj>() = make_filler_header(fill_nwords as usize) };
+        }
+        unsafe { set_region_end(region, (next_card + GENCGC_CARD_BYTES as usize) as *mut c_void) };
+        new_obj = next_card as *mut c_void;
+        unsafe { set_region_free(region, (next_card as isize + nbytes) as *mut c_void) };
+        debug_assert!(unsafe { region_free(region) } <= unsafe { region_end(region) });
+    }
+    new_obj
+}
+
+fn mixed_region() -> *mut u8 {
+    core::ptr::addr_of_mut!(gc_alloc_region).cast::<u8>()
+}
+
+fn make_filler_header(nwords: usize) -> Lispobj {
+    ((nwords as Lispobj) << 32) | crate::genesis::FILLER_WIDETAG as Lispobj
+}
