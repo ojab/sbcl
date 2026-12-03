@@ -91,6 +91,7 @@ page_index_t page_table_pages;
 struct page *page_table;
 unsigned char *gc_page_pins;
 unsigned char *gc_card_mark;
+int root_boxed_words_scanned, root_vector_words_scanned, root_mixed_words_scanned;
 // Filtered pins include code but not simple-funs,
 // and must not include invalid pointers.
 static lispobj* gc_filtered_pins;
@@ -281,6 +282,7 @@ extern lispobj* update_writeprotection(page_index_t, page_index_t, lispobj*, lis
 extern page_index_t scan_boxed_root_cards_spanning(page_index_t, generation_index_t);
 extern page_index_t scan_boxed_root_cards_non_spanning(page_index_t, generation_index_t);
 extern page_index_t scan_mixed_root_cards(page_index_t, generation_index_t);
+extern void scavenge_root_gens(generation_index_t);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -921,96 +923,6 @@ static inline void protect_page(void* page_addr)
 }
 #endif
 
-/* Decide if this single-object page holds a normal simple-vector.
- * "Normal" now includes non-weak address-insensitive k/v vectors */
-static inline bool large_scannable_vector_p(page_index_t page) {
-    lispobj header = *(lispobj *)page_address(page);
-    if (header_widetag(header) == SIMPLE_VECTOR_WIDETAG) {
-        int mask = (flag_VectorWeak | flag_VectorAddrHashing) << ARRAY_FLAGS_POSITION;
-        if (header & mask) return 0;
-        if (vector_flagp(header, VectorHashing)) {
-            lispobj* data = ((struct vector*)page_address(page))->data;
-            // If not very full, use the normal path.
-            // The exact boundary here doesn't matter too much.
-            if (KV_PAIRS_HIGH_WATER_MARK(data) < (int)(GENCGC_PAGE_BYTES/N_WORD_BYTES))
-                return 0;
-        }
-        return 1;
-    }
-    return 0;
-}
-
-/* Attempt to re-protect code from first_page to last_page inclusive.
- * The object bounds are 'start' and 'limit', the former being redundant
- * with page_address(first_page).
- * Immobile space is dealt with in "immobile-space.c"
- */
-static void
-update_code_writeprotection(page_index_t first_page, page_index_t last_page,
-                            lispobj* start, lispobj* limit)
-{
-    if (!ENABLE_PAGE_PROTECTION) return;
-    page_index_t i;
-    for (i=first_page; i <= last_page; ++i) {// last_page is inclusive
-        gc_assert(is_code(page_table[i].type));
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-        if (cardseq_any_sticky_mark(page_to_card_index(i))) {
-            return;
-        }
-#endif
-    }
-
-    lispobj* where = start;
-    for (; where < limit; where += headerobj_size(where)) {
-        switch (widetag_of(where)) {
-        case CODE_HEADER_WIDETAG:
-            if (header_rememberedp(*where)) return;
-            break;
-        case FUNCALLABLE_INSTANCE_WIDETAG:
-            if (range_dirty_p(where, where+headerobj_size(where), page_table[first_page].gen))
-                return;
-            break;
-        }
-    }
-    for (i = first_page; i <= last_page; i++) assign_page_card_marks(i, CARD_UNMARKED);
-}
-
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-# define card_stickymarked_p(x) (gc_card_mark[x] == STICKY_MARK)
-#endif
-extern int descriptors_scavenge(lispobj *, lispobj*, generation_index_t, int);
-int root_boxed_words_scanned, root_vector_words_scanned, root_mixed_words_scanned;
-
-/* Special treatment for strictly boxed pages improves on the general case as follows:
- * - It can skip determining the extent of the contiguous block up front,
- *   instead just blasting through the cards as it sees them.
- * - If only a subset of cards in a contiguous block are dirty, the scan
- *   can be restricted to that subset. We don't need to align at object boundaries.
- * - It is not necessary to invoke a scavenge method specific to each object type.
- * - new write-protection status can be recomputed as we go.
- * This combination of aspects will be especially beneficial if cards are
- * are much smaller than they currently are (like 1K)
-
- * We have two choices for object traversal: walk object-by-object,
- * or card-by-card just blasting through the words looking for pointers.
- * But the latter can fail on a card-spanning object if care is not taken.
- * Example: Suppose the card size is 1K, and an instance has 200 slots.
- * The instance consumes around 1600 bytes (@ 8 bytes/word), which conceivably
- * could use 3 cards: header + 10 slots on the end of the first card,
- * 128 slots on the next, and the remainder on the final card. The soft write
- * barrier marks only the card with the header, so we don't know exactly
- * which card contains a modified pointer. Therefore, in all cases when using
- * card-by-card scan that disregards object boundaries, we have to assume
- * that 1 card beyond any marked card contains part of a marked object,
- * if that next card has the same scan start as its predecessor.
- * But where to stop scanning under this assumption? We shouldn't assume
- * that any marked card implies scanning an unbounded number of cards.
- * Therefore, a big instance should not be put on a purely boxed card.
- * (And granted, a massive instance will go on single-object pages.)
- * The other purely boxed objects are cons-sized, so they don't have a problem.
- * And (SETF SVREF) does mark an exact card, so it's all good.
- * Also, the hardware write barrier does not have this concern.
- */
 /* Scavenge all generations greater than or equal to FROM.
  *
  * Under the current scheme when a generation is GCed, the generations
@@ -1027,65 +939,6 @@ int root_boxed_words_scanned, root_vector_words_scanned, root_mixed_words_scanne
  * as part of a contiguous range containing a relevant page.
  *
  */
-static void
-scavenge_root_gens(generation_index_t from)
-{
-    page_index_t i = 0;
-    page_index_t limit = next_free_page;
-    gc_dcheck(compacting_p());
-
-    while (i < limit) {
-        generation_index_t generation = page_table[i].gen;
-        if (generation < from || generation == SCRATCH_GENERATION
-            /* Not sure why word_used is checked. Probably because reset_page_flags()
-             * does not change the page's gen to an unused number. Perhaps it should */
-            || !page_boxed_p(i) || !page_words_used(i)) {
-            ++i;
-            continue;
-        }
-
-        /* This should be the start of a region */
-        gc_assert(page_starts_contiguous_block_p(i));
-
-        if (page_table[i].type == PAGE_TYPE_BOXED) {
-            i = scan_boxed_root_cards_spanning(i, generation);
-        } else if ((page_table[i].type == PAGE_TYPE_CONS) ||
-                   (page_single_obj_p(i) && large_scannable_vector_p(i))) {
-            i = scan_boxed_root_cards_non_spanning(i, generation);
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-        } else if (page_table[i].type == PAGE_TYPE_SMALL_MIXED) {
-            i = scan_mixed_root_cards(i, generation);
-#endif
-        } else {
-            page_index_t last_page;
-            int marked = 0;
-            /* Now work forward until the end of the region */
-            for (last_page = i; ; last_page++) {
-                long card_index = page_to_card_index(last_page);
-                marked = marked || cardseq_any_marked(card_index);
-                if (page_ends_contiguous_block_p(last_page, generation))
-                    break;
-            }
-            if (marked) {
-                lispobj* start = (lispobj*)page_address(i);
-                lispobj* limit =
-                    (lispobj*)page_address(last_page) + page_words_used(last_page);
-                if (GC_LOGGING) fprintf(gc_activitylog(), "scan_roots mixed %p:%p\n", start, limit);
-                root_mixed_words_scanned += limit - start;
-                heap_scavenge(start, limit);
-                /* Now scan the pages and write protect those that
-                 * don't have pointers to younger generations. */
-                if (is_code(page_table[i].type))
-                    update_code_writeprotection(i, last_page, start, limit);
-                else
-                    update_writeprotection(i, last_page, start, limit);
-            }
-            i = 1 + last_page;
-        }
-    }
-}
-
-
 #if !(defined LISP_FEATURE_X86 || defined LISP_FEATURE_X86_64)
 static void __attribute__((unused)) maybe_pin_code(lispobj addr) {
     page_index_t page = find_page_index((char*)addr);

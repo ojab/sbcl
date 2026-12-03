@@ -26,6 +26,7 @@ use crate::genesis::{
     INSTANCE_POINTER_LOWTAG, INSTANCE_WIDETAG, LIST_POINTER_LOWTAG, LOWTAG_MASK,
     OTHER_IMMEDIATE_0_LOWTAG, OTHER_POINTER_LOWTAG, PSEUDO_STATIC_GENERATION,
     SIMPLE_FUN_WIDETAG, SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, WIDETAG_MASK,
+    ARRAY_FLAGS_POSITION, flag_VectorAddrHashing, flag_VectorHashing, flag_VectorWeak,
 };
 use crate::offsets::{
     FREE_PAGE_FLAG, GENCGC_PAGE_WORDS, LARGE_OBJECT_SIZE, MAX_CONSES_PER_PAGE,
@@ -80,6 +81,7 @@ unsafe extern "C" {
     static mut pinned_objects: crate::hopscotch::HopscotchTable;
     static mut root_boxed_words_scanned: c_int;
     static mut root_vector_words_scanned: c_int;
+    static mut root_mixed_words_scanned: c_int;
 }
 
 #[repr(C)]
@@ -2391,6 +2393,151 @@ pub unsafe extern "C" fn scan_mixed_root_cards(page: c_int, generation: c_char) 
         page += 1;
         if unsafe { page_ends_contiguous_block_p(page - 1, generation) } {
             return page;
+        }
+    }
+}
+
+#[inline]
+fn header_rememberedp(header: Lispobj) -> bool {
+    const OBJ_WRITTEN_FLAG: Lispobj = 0x40;
+    header & (OBJ_WRITTEN_FLAG << 24) != 0
+}
+
+/// True for a single-object page holding a normal simple-vector,
+/// including a sufficiently full address-insensitive k/v vector.
+///
+/// # Safety
+///
+/// PAGE must be a single-object page.
+unsafe fn large_scannable_vector_p(page: c_int) -> bool {
+    let header = unsafe { *page_address(page).cast::<Lispobj>() };
+    if header_widetag(header) == SIMPLE_VECTOR_WIDETAG {
+        let mask = ((flag_VectorWeak | flag_VectorAddrHashing) as Lispobj)
+            << ARRAY_FLAGS_POSITION;
+        if header & mask != 0 {
+            return false;
+        }
+        if header & ((flag_VectorHashing as Lispobj) << ARRAY_FLAGS_POSITION) != 0 {
+            let data = unsafe { page_address(page).cast::<Lispobj>().add(2) };
+            if unsafe { crate::support::fixnum_value(*data) }
+                < (GENCGC_PAGE_BYTES / N_WORD_BYTES as u32) as isize
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// Re-protect a range of code pages when no young pointers remain.
+///
+/// # Safety
+///
+/// FIRST_PAGE..=LAST_PAGE must be code pages, and START..LIMIT objects.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn update_code_writeprotection(
+    first_page: c_int,
+    last_page: c_int,
+    start: *mut Lispobj,
+    limit: *mut Lispobj,
+) {
+    let mut i = first_page;
+    while i <= last_page {
+        debug_assert!(unsafe { is_code_type(page_type_of(i) as c_int) });
+        if unsafe { cardseq_any_sticky_mark(crate::gc_common::page_to_card_index(i as usize)) } {
+            return;
+        }
+        i += 1;
+    }
+
+    let mut where_ = start;
+    while where_ < limit {
+        let nwords = unsafe { object_size(where_.cast()) };
+        match unsafe { widetag_of(where_.cast()) } {
+            CODE_HEADER_WIDETAG => {
+                if header_rememberedp(unsafe { *where_ }) {
+                    return;
+                }
+            }
+            FUNCALLABLE_INSTANCE_WIDETAG
+                if !unsafe { range_dirty_p(where_, where_.add(nwords as usize), page_gen(first_page)) }
+                    .is_null() =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        where_ = unsafe { where_.add(nwords as usize) };
+    }
+
+    i = first_page;
+    while i <= last_page {
+        unsafe { assign_page_card_marks(i, CARD_UNMARKED) };
+        i += 1;
+    }
+}
+
+/// Scan the older generations' dirty cards and write-protect clean ranges.
+///
+/// # Safety
+///
+/// Called during a compacting collection with a valid page table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scavenge_root_gens(from: c_char) {
+    debug_assert!(compacting_p());
+    let mut i = 0;
+    let limit = unsafe { next_free_page };
+    while i < limit {
+        let generation = unsafe { page_gen(i) };
+        if generation < from
+            || generation as c_int == SCRATCH_GENERATION as c_int
+            || !unsafe { page_boxed_p(i) }
+            || unsafe { page_words_used(i) } == 0
+        {
+            i += 1;
+            continue;
+        }
+
+        debug_assert!(unsafe { page_starts_contiguous_block_p(i) });
+        let page_type = unsafe { page_type_of(i) } as c_int;
+        if page_type == PAGE_TYPE_BOXED_U32 {
+            i = unsafe { scan_boxed_root_cards_spanning(i, generation) };
+        } else if page_type == PAGE_TYPE_CONS_U32
+            || (unsafe { page_single_obj_p(i) } && unsafe { large_scannable_vector_p(i) })
+        {
+            i = unsafe { scan_boxed_root_cards_non_spanning(i, generation) };
+        } else if page_type == PAGE_TYPE_SMALL_MIXED_U32 {
+            i = unsafe { scan_mixed_root_cards(i, generation) };
+        } else {
+            let mut last_page = i;
+            let mut marked = false;
+            loop {
+                let card = unsafe { crate::gc_common::page_to_card_index(last_page as usize) };
+                marked = marked || unsafe { crate::gc_common::cardseq_any_marked(card) };
+                if unsafe { page_ends_contiguous_block_p(last_page, generation) } {
+                    break;
+                }
+                last_page += 1;
+            }
+            if marked {
+                let start = page_address(i).cast::<Lispobj>();
+                let limit = unsafe {
+                    page_address(last_page)
+                        .cast::<Lispobj>()
+                        .add(page_words_used(last_page))
+                };
+                unsafe {
+                    root_mixed_words_scanned += limit.offset_from(start) as c_int;
+                    crate::gc_common::heap_scavenge(start, limit);
+                }
+                if unsafe { is_code_type(page_type_of(i) as c_int) } {
+                    unsafe { update_code_writeprotection(i, last_page, start, limit) };
+                } else {
+                    unsafe { update_writeprotection(i, last_page, start, limit) };
+                }
+            }
+            i = last_page + 1;
         }
     }
 }
