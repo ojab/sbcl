@@ -441,6 +441,11 @@ int main(void)
     printf("#define RUST_REAL_SIGSET_SIZE_BYTES %d\n", NSIG / 8);
     /* backtrace.c's describe_thread_state prints the pending handler. */
     OFFSET(interrupt_data, pending_handler);
+    /* The full collector's weak-hash-table predicates use the packed
+     * uw_flags field in hash-table.h. */
+    printf("#define RUST_HASHTABLE_WEAKP_MASK %d\n", 8);
+    printf("#define RUST_HASHTABLE_WEAKNESS_SHIFT %d\n", 6);
+    printf("#define RUST_SINGLE_OBJECT_FLAG %d\n", SINGLE_OBJECT_FLAG);
     OFFSET(interrupt_data, pending_signal);
     OFFSET(interrupt_data, pending_info);
     printf("#define RUST_NSIG %d\n", NSIG);

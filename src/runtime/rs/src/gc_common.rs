@@ -70,7 +70,7 @@ fn compacting_p() -> bool {
     unsafe { from_space >= 0 }
 }
 
-fn find_page_index(addr: *mut c_void) -> c_int {
+pub(crate) fn find_page_index(addr: *mut c_void) -> c_int {
     // SAFETY: plain globals.
     unsafe {
         let addr = addr as usize;
@@ -85,7 +85,7 @@ fn find_page_index(addr: *mut c_void) -> c_int {
     }
 }
 
-fn compute_lispobj(base: *const Lispobj) -> Lispobj {
+pub(crate) fn compute_lispobj(base: *const Lispobj) -> Lispobj {
     // SAFETY: BASE points at a header.
     unsafe {
         base as Lispobj
@@ -538,7 +538,7 @@ pub unsafe extern "C" fn scan_weak_hashtable(
     }
 }
 
-fn page_address(page: c_int) -> *mut u8 {
+pub(crate) fn page_address(page: c_int) -> *mut u8 {
     // SAFETY: plain globals.
     unsafe {
         (crate::globals::DYNAMIC_SPACE_START
@@ -1498,7 +1498,7 @@ unsafe fn weak_pointer_vector_p(where_: *mut Lispobj) -> bool {
     unsafe { *where_ & 0x100 == 0 }
 }
 
-unsafe fn add_to_weak_pointer_chain(wp: *mut Lispobj) {
+pub(crate) unsafe fn add_to_weak_pointer_chain(wp: *mut Lispobj) {
     // SAFETY: WP is a weak pointer header in newspace.
     unsafe {
         let next = weak_pointer_chain as usize;
@@ -1575,7 +1575,7 @@ fn funinstance_length(header: Lispobj) -> usize {
     (header >> N_WIDETAG_BITS) & SHORT_HEADER_MAX_WORDS as Lispobj
 }
 
-unsafe fn lockfree_list_node_layout_p(layout: *const u8) -> bool {
+pub(crate) unsafe fn lockfree_list_node_layout_p(layout: *const u8) -> bool {
     // SAFETY: LAYOUT is a live layout object.
     unsafe {
         crate::support::layout_depth2_id(layout)
@@ -2292,7 +2292,7 @@ pub static mut weak_ht_alivep_funs:
 
 
 /// `fdefn_linkage_index`.
-unsafe fn fdefn_linkage_index(fdefn: *const Lispobj) -> c_int {
+pub(crate) unsafe fn fdefn_linkage_index(fdefn: *const Lispobj) -> c_int {
     debug_assert!(!fdefn.is_null(), "fdefn must be non-null");
 
     // SAFETY: FDEFN points at an fdefn.
@@ -2303,7 +2303,7 @@ unsafe fn fdefn_linkage_index(fdefn: *const Lispobj) -> c_int {
 }
 
 /// `symbol_linkage_index`.
-unsafe fn symbol_linkage_index(symbol: *const Lispobj) -> c_int {
+pub(crate) unsafe fn symbol_linkage_index(symbol: *const Lispobj) -> c_int {
     debug_assert!(!symbol.is_null(), "symbol must be non-null");
 
     // SAFETY: SYMBOL points at a symbol.
@@ -3217,7 +3217,7 @@ unsafe extern "C" {
     static mut weak_vectors: *mut c_void;
 }
 
-fn is_header(word: Lispobj) -> bool {
+pub(crate) fn is_header(word: Lispobj) -> bool {
     // SAFETY: the table is indexed by a byte.
     (widetag_lowtag[word & 0xff] & 0x80) != 0
 }
@@ -3235,7 +3235,7 @@ unsafe fn code_total_nwords(code: *const Lispobj) -> usize {
     unsafe { *code >> 32 }
 }
 
-unsafe fn code_fun_table(code: *const Lispobj) -> *mut u32 {
+pub(crate) unsafe fn code_fun_table(code: *const Lispobj) -> *mut u32 {
     // SAFETY: as above.
     unsafe {
         (code as *mut u8)
@@ -3244,7 +3244,7 @@ unsafe fn code_fun_table(code: *const Lispobj) -> *mut u32 {
     }
 }
 
-unsafe fn code_text_start(code: *const Lispobj) -> *mut u8 {
+pub(crate) unsafe fn code_text_start(code: *const Lispobj) -> *mut u8 {
     // SAFETY: as above.
     unsafe {
         let boxed = *((code as *const u8).add(crate::offsets::OFFSET_CODE__BOXED_SIZE)
@@ -3253,7 +3253,7 @@ unsafe fn code_text_start(code: *const Lispobj) -> *mut u8 {
     }
 }
 
-unsafe fn code_n_funs(code: *const Lispobj) -> isize {
+pub(crate) unsafe fn code_n_funs(code: *const Lispobj) -> isize {
     // SAFETY: as above.
     unsafe {
         let total = code_total_nwords(code);

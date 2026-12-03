@@ -190,6 +190,17 @@ mod immobile_space;
     not(lisp_feature_mark_region_gc)
 ))]
 mod gc_common;
+#[cfg(all(
+    lisp_feature_linux,
+    lisp_feature_x86_64,
+    lisp_feature_sb_thread,
+    lisp_feature_generational,
+    lisp_feature_immobile_space,
+    lisp_feature_relocatable_static_space,
+    not(lisp_feature_sb_safepoint),
+    not(lisp_feature_mark_region_gc)
+))]
+mod fullcgc;
 // traceroot.c's Linux x86-64 GENCGC build with the C stack as the control
 // stack; other configurations keep the C file.
 #[cfg(all(

@@ -48,8 +48,8 @@ pub struct HopscotchTable {
     get_value: Option<unsafe extern "C" fn(*mut HopscotchTable, i32) -> isize>,
     hash: Option<unsafe extern "C" fn(usize) -> u32>,
     compare: Option<unsafe extern "C" fn(usize, usize) -> i32>,
-    mask: u32,
-    hop_range: i32,
+    pub(crate) mask: u32,
+    pub(crate) hop_range: i32,
     pub(crate) count: i32,
     threshold: i32,  // max count before sizing up
     prev_size: i32,  // in cells, as specified to hopscotch_create()

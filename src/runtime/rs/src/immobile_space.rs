@@ -315,7 +315,7 @@ fn make_filler_header(nwords: usize) -> Lispobj {
     ((nwords as u64) << 32) as Lispobj | FILLER_WIDETAG as Lispobj
 }
 
-fn fixedobj_page_address(page: c_int) -> *mut u8 {
+pub(crate) fn fixedobj_page_address(page: c_int) -> *mut u8 {
     // SAFETY: plain globals.
     unsafe {
         (crate::globals::FIXEDOBJ_SPACE_START + page as usize * IMMOBILE_CARD_BYTES as usize)
@@ -348,7 +348,7 @@ pub(crate) fn find_fixedobj_page_index(addr: *mut c_void) -> c_int {
     }
 }
 
-fn find_text_page_index(addr: *mut c_void) -> c_int {
+pub(crate) fn find_text_page_index(addr: *mut c_void) -> c_int {
     // SAFETY: plain globals.
     unsafe {
         let addr = addr as usize;
@@ -378,7 +378,7 @@ fn set_wp_flag(page: c_int, bits: u32) {
     unsafe { (*fixedobj_page(page)).set_flags(bits) }
 }
 
-fn fixedobj_page_obj_align(page: c_int) -> c_int {
+pub(crate) fn fixedobj_page_obj_align(page: c_int) -> c_int {
     // SAFETY: page index is in range.
     unsafe { ((*fixedobj_page(page)).obj_align_words() << WORD_SHIFT) as c_int }
 }
@@ -409,7 +409,7 @@ fn calc_max_used_text_page() -> c_int {
 }
 
 /// `immobile_obj_gen_bits`.
-unsafe fn immobile_obj_gen_bits(obj: *const Lispobj) -> c_int {
+pub(crate) unsafe fn immobile_obj_gen_bits(obj: *const Lispobj) -> c_int {
     debug_assert!(!obj.is_null(), "object must be non-null");
 
     // SAFETY: OBJ points at a header.
