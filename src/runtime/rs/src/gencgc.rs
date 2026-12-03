@@ -1849,6 +1849,7 @@ pub unsafe extern "C" fn sb_introspect_pinnedp(obj: Lispobj) -> c_int {
 /// OBJECT must be a pointer into from_space.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pin_object(object: Lispobj) {
+    debug_assert!(is_lisp_pointer(object), "pinned object must be tagged");
     if !compacting_p() {
         unsafe { crate::fullcgc::gc_mark_obj(object) };
         return;
@@ -1906,6 +1907,7 @@ pub unsafe extern "C" fn pin_object(object: Lispobj) {
             let tagged_fun = make_lispobj(fun, FUN_POINTER_LOWTAG);
             unsafe { crate::hopscotch::hopscotch_insert(table, tagged_fun, 1) };
             let fun_page = crate::gc_common::find_page_index(fun.cast());
+            debug_assert!(fun_page >= 0 && fun_page < page_table_pages);
             addr_lowpart = tagged_fun & (GENCGC_PAGE_BYTES as Lispobj - 1);
             unsafe {
                 *gc_page_pins.add(fun_page as usize) |= (1u8) << (addr_lowpart / pin_stride);
@@ -2130,6 +2132,8 @@ pub unsafe extern "C" fn range_dirty_p(
     limit: *mut Lispobj,
     generation: c_char,
 ) -> *mut Lispobj {
+    debug_assert!(!where_.is_null() && !limit.is_null(), "null range bounds");
+    debug_assert!(where_ as usize <= limit as usize, "range bounds are reversed");
     let mut where_ = where_;
     while where_ < limit {
         let mut word = unsafe { *where_ };
@@ -2209,6 +2213,9 @@ pub unsafe extern "C" fn update_writeprotection(
     where_: *mut Lispobj,
     limit: *mut Lispobj,
 ) -> *mut Lispobj {
+    debug_assert!(first_page >= 0 && first_page <= last_page);
+    debug_assert!(last_page < page_table_pages);
+    debug_assert!(where_ as usize <= limit as usize, "range bounds are reversed");
     debug_assert!(unsafe { !page_free_p(first_page) });
     debug_assert!(unsafe { page_words_used(first_page) } != 0);
     if !unsafe { page_boxed_p(first_page) } {
@@ -2259,6 +2266,7 @@ pub unsafe extern "C" fn scan_boxed_root_cards_spanning(page: c_int, generation:
     let mut page = page;
     let mut prev_marked = false;
     loop {
+        debug_assert!(page >= 0 && page < page_table_pages);
         let start_base = page_address(page).cast::<Lispobj>();
         let limit = unsafe { start_base.add(page_words_used(page)) };
         let mut card = unsafe { crate::gc_common::addr_to_card_index(start_base as usize) };
@@ -2317,6 +2325,7 @@ pub unsafe extern "C" fn scan_boxed_root_cards_non_spanning(
 ) -> c_int {
     let mut page = page;
     loop {
+        debug_assert!(page >= 0 && page < page_table_pages);
         let start_base = page_address(page).cast::<Lispobj>();
         let mut card = unsafe { crate::gc_common::addr_to_card_index(start_base as usize) };
         if unsafe { crate::gc_common::cardseq_any_marked(card) } {
@@ -2366,6 +2375,7 @@ pub unsafe extern "C" fn scan_boxed_root_cards_non_spanning(
 pub unsafe extern "C" fn scan_mixed_root_cards(page: c_int, generation: c_char) -> c_int {
     let mut page = page;
     loop {
+        debug_assert!(page >= 0 && page < page_table_pages);
         let start_base = page_address(page).cast::<Lispobj>();
         let mut card = unsafe { crate::gc_common::addr_to_card_index(start_base as usize) };
         if unsafe { crate::gc_common::cardseq_any_marked(card) } {
@@ -2410,6 +2420,8 @@ fn header_rememberedp(header: Lispobj) -> bool {
 ///
 /// PAGE must be a single-object page.
 unsafe fn large_scannable_vector_p(page: c_int) -> bool {
+    debug_assert!(page >= 0 && page < page_table_pages);
+    debug_assert!(unsafe { page_single_obj_p(page) });
     let header = unsafe { *page_address(page).cast::<Lispobj>() };
     if header_widetag(header) == SIMPLE_VECTOR_WIDETAG {
         let mask = ((flag_VectorWeak | flag_VectorAddrHashing) as Lispobj)
@@ -2442,6 +2454,9 @@ pub unsafe extern "C" fn update_code_writeprotection(
     start: *mut Lispobj,
     limit: *mut Lispobj,
 ) {
+    debug_assert!(first_page >= 0 && first_page <= last_page);
+    debug_assert!(last_page < page_table_pages);
+    debug_assert!(start as usize <= limit as usize, "range bounds are reversed");
     let mut i = first_page;
     while i <= last_page {
         debug_assert!(unsafe { is_code_type(page_type_of(i) as c_int) });
@@ -2549,8 +2564,10 @@ pub unsafe extern "C" fn scavenge_root_gens(from: c_char) {
 /// TH is a live thread and its TLS pin list is valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scan_explicit_pins(th: *mut c_void) {
+    debug_assert!(!th.is_null(), "thread must be non-null");
     let mut pin_list = unsafe { crate::alloc::read_tls(th, crate::offsets::TLS_PINNED_OBJECTS) };
     while pin_list != nil() {
+        debug_assert!(listp(pin_list), "explicit pin list is not a list");
         let cons = native_pointer(pin_list).cast::<Lispobj>();
         let object = unsafe { *cons.add(crate::offsets::OFFSET_CONS__CAR / N_WORD_BYTES) };
         unsafe { pin_exact_root(object) };
@@ -2640,6 +2657,7 @@ pub unsafe extern "C" fn obj_gen_lessp(obj: Lispobj, b: c_char) -> bool {
 /// Called only from gc_and_save, after the heap has stopped changing.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zero_all_free_ranges() {
+    debug_assert!(unsafe { next_free_page } >= 0);
     let alignment = if crate::genesis::BACKEND_PAGE_BYTES > GENCGC_PAGE_BYTES {
         (crate::genesis::BACKEND_PAGE_BYTES / GENCGC_PAGE_BYTES) as c_int
     } else {
