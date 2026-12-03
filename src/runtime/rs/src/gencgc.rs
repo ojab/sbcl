@@ -78,6 +78,8 @@ unsafe extern "C" {
     static mut new_space: c_char;
     static mut conservative_stack: bool;
     static mut pinned_objects: crate::hopscotch::HopscotchTable;
+    static mut root_boxed_words_scanned: c_int;
+    static mut root_vector_words_scanned: c_int;
 }
 
 #[repr(C)]
@@ -2230,6 +2232,167 @@ pub unsafe extern "C" fn update_writeprotection(
         page += 1;
     }
     core::ptr::null_mut()
+}
+
+const WORDS_PER_CARD: usize = GENCGC_CARD_BYTES as usize / N_WORD_BYTES;
+
+#[inline]
+fn card_dirtyp(card: usize) -> bool {
+    unsafe { *gc_card_mark.add(card) != CARD_UNMARKED }
+}
+
+#[inline]
+fn card_stickymarked_p(card: usize) -> bool {
+    unsafe { *gc_card_mark.add(card) == STICKY_MARK }
+}
+
+/// Scan a contiguous block of boxed pages card by card, carrying the
+/// previous card's dirty state across page boundaries.
+///
+/// # Safety
+///
+/// PAGE must start a contiguous boxed block in a generation being collected.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scan_boxed_root_cards_spanning(page: c_int, generation: c_char) -> c_int {
+    let mut page = page;
+    let mut prev_marked = false;
+    loop {
+        let start_base = page_address(page).cast::<Lispobj>();
+        let limit = unsafe { start_base.add(page_words_used(page)) };
+        let mut card = unsafe { crate::gc_common::addr_to_card_index(start_base as usize) };
+        if prev_marked || unsafe { crate::gc_common::cardseq_any_marked(card) } {
+            let mut start = start_base;
+            let mut j = 0;
+            while j < CARDS_PER_PAGE {
+                let marked = card_dirtyp(card);
+                if marked || prev_marked {
+                    let mut end = unsafe { start.add(WORDS_PER_CARD) };
+                    if end > limit {
+                        end = limit;
+                    }
+                    let dirty = unsafe {
+                        crate::gc_common::descriptors_scavenge(
+                            start,
+                            end,
+                            generation,
+                            card_stickymarked_p(card) as c_int,
+                        )
+                    };
+                    unsafe {
+                        root_boxed_words_scanned += end.offset_from(start) as c_int;
+                    }
+                    let mark = unsafe { *gc_card_mark.add(card) };
+                    unsafe {
+                        *gc_card_mark.add(card) = if mark != STICKY_MARK {
+                            if dirty != 0 { CARD_MARKED } else { CARD_UNMARKED }
+                        } else {
+                            STICKY_MARK
+                        };
+                    }
+                    prev_marked = marked;
+                }
+                card += 1;
+                start = unsafe { start.add(WORDS_PER_CARD) };
+                j += 1;
+            }
+        }
+        page += 1;
+        if unsafe { page_ends_contiguous_block_p(page - 1, generation) } {
+            return page;
+        }
+    }
+}
+
+/// Scan cons pages or pages holding a large scannable vector.
+///
+/// # Safety
+///
+/// PAGE must start a contiguous block of conses or a large vector page.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scan_boxed_root_cards_non_spanning(
+    page: c_int,
+    generation: c_char,
+) -> c_int {
+    let mut page = page;
+    loop {
+        let start_base = page_address(page).cast::<Lispobj>();
+        let mut card = unsafe { crate::gc_common::addr_to_card_index(start_base as usize) };
+        if unsafe { crate::gc_common::cardseq_any_marked(card) } {
+            let limit = unsafe { start_base.add(page_words_used(page)) };
+            let mut start = start_base;
+            let mut j = 0;
+            while j < CARDS_PER_PAGE {
+                if card_dirtyp(card) {
+                    let mut end = unsafe { start.add(WORDS_PER_CARD) };
+                    if end > limit {
+                        end = limit;
+                    }
+                    let dirty = unsafe {
+                        crate::gc_common::descriptors_scavenge(
+                            start,
+                            end,
+                            generation,
+                            card_stickymarked_p(card) as c_int,
+                        )
+                    };
+                    unsafe {
+                        root_vector_words_scanned += end.offset_from(start) as c_int;
+                        if dirty == 0 {
+                            *gc_card_mark.add(card) = CARD_UNMARKED;
+                        }
+                    }
+                }
+                card += 1;
+                start = unsafe { start.add(WORDS_PER_CARD) };
+                j += 1;
+            }
+        }
+        page += 1;
+        if unsafe { page_ends_contiguous_block_p(page - 1, generation) } {
+            return page;
+        }
+    }
+}
+
+/// Scan SMALL_MIXED root cards object-by-object.
+///
+/// # Safety
+///
+/// PAGE must start a contiguous SMALL_MIXED block in a collected generation.
+#[cfg(lisp_feature_soft_card_marks)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scan_mixed_root_cards(page: c_int, generation: c_char) -> c_int {
+    let mut page = page;
+    loop {
+        let start_base = page_address(page).cast::<Lispobj>();
+        let mut card = unsafe { crate::gc_common::addr_to_card_index(start_base as usize) };
+        if unsafe { crate::gc_common::cardseq_any_marked(card) } {
+            let limit = unsafe { start_base.add(page_words_used(page)) };
+            let mut start = start_base;
+            let mut j = 0;
+            while j < CARDS_PER_PAGE {
+                if card_dirtyp(card) {
+                    if start < limit {
+                        unsafe { crate::gc_common::heap_scavenge(start, limit) };
+                        if !card_stickymarked_p(card)
+                            && unsafe { range_dirty_p(start, limit, generation) }.is_null()
+                        {
+                            unsafe { *gc_card_mark.add(card) = CARD_UNMARKED };
+                        }
+                    } else {
+                        unsafe { *gc_card_mark.add(card) = CARD_UNMARKED };
+                    }
+                }
+                card += 1;
+                start = unsafe { start.add(WORDS_PER_CARD) };
+                j += 1;
+            }
+        }
+        page += 1;
+        if unsafe { page_ends_contiguous_block_p(page - 1, generation) } {
+            return page;
+        }
+    }
 }
 
 #[cfg(test)]

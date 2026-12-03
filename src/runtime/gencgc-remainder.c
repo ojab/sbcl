@@ -278,6 +278,9 @@ extern void pin_exact_root(lispobj);
 extern void impart_mark_stickiness(lispobj);
 extern lispobj* range_dirty_p(lispobj*, lispobj*, generation_index_t);
 extern lispobj* update_writeprotection(page_index_t, page_index_t, lispobj*, lispobj*);
+extern page_index_t scan_boxed_root_cards_spanning(page_index_t, generation_index_t);
+extern page_index_t scan_boxed_root_cards_non_spanning(page_index_t, generation_index_t);
+extern page_index_t scan_mixed_root_cards(page_index_t, generation_index_t);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -1008,116 +1011,6 @@ int root_boxed_words_scanned, root_vector_words_scanned, root_mixed_words_scanne
  * And (SETF SVREF) does mark an exact card, so it's all good.
  * Also, the hardware write barrier does not have this concern.
  */
-#define WORDS_PER_CARD (GENCGC_CARD_BYTES/N_WORD_BYTES)
-static page_index_t scan_boxed_root_cards_spanning(page_index_t page, generation_index_t gen)
-{
-    __attribute__((unused)) int prev_marked = 0;
-    do {
-        lispobj* start = (void*)page_address(page);
-        lispobj* limit = start + page_words_used(page);
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-        long card = addr_to_card_index(start);
-        /* Cards can change from marked to unmarked (just like with physical protection),
-         * but also unmarked to marked, if transferring the card mark from the object's
-         * header card to a cell in that object on a later card.
-         * Lisp is given leeway because marking the header is easier. So the
-         * algorithm accepts either way on input, but makes its output canonical.
-         * (similar in spirit to Postel's Law) */
-        if (prev_marked || cardseq_any_marked(card)) {
-            if (GC_LOGGING) fprintf(gc_activitylog(), "scan_roots spanning %p\n", page_address(page));
-            int j;
-            for (j=0; j<CARDS_PER_PAGE; ++j, ++card, start += WORDS_PER_CARD) {
-                int marked = card_dirtyp(card);
-                if (marked || prev_marked) {
-                    lispobj* end = start + WORDS_PER_CARD;
-                    if (end > limit) end = limit;
-                    int dirty = descriptors_scavenge(start, end, gen, card_stickymarked_p(card));
-                    root_boxed_words_scanned += end - start;
-                    gc_card_mark[card] =
-                      (gc_card_mark[card] != STICKY_MARK) ? (dirty ? CARD_MARKED : CARD_UNMARKED) :
-                      STICKY_MARK;
-                    prev_marked = marked;
-                }
-            }
-        }
-#else
-        if (!PAGE_WRITEPROTECTED_P(page)) {
-            int dirty = descriptors_scavenge(start, limit, gen, 0);
-            if (ENABLE_PAGE_PROTECTION && !dirty) protect_page(start);
-        }
-#endif
-        ++page;
-    } while (!page_ends_contiguous_block_p(page-1, gen));
-    return page;
-}
-
-/* Large simple-vectors and pages of conses are even easier than strictly boxed root pages
- * because individual cons cells can't span cards, and vectors always mark the card of a
- * specific element. So there is no looking back 1 card to check for a marked header */
-static page_index_t scan_boxed_root_cards_non_spanning(page_index_t page, generation_index_t gen)
-{
-#ifndef LISP_FEATURE_SOFT_CARD_MARKS
-    /* Physical protection doesn't distinguish between card-spanning and non-card-spanning,
-     * because the write fault always occurs on the page that is getting dirtied by a store,
-     * unlike soft marks which can mark an object header, but store onto the next card */
-    return scan_boxed_root_cards_spanning(page, gen);
-#else
-    do {
-        lispobj* start = (void*)page_address(page);
-        long card = addr_to_card_index(start);
-        if (cardseq_any_marked(card)) {
-            if (GC_LOGGING) fprintf(gc_activitylog(), "scan_roots non-spanning %p\n", page_address(page));
-            lispobj* limit = start + page_words_used(page);
-            int j;
-            for (j=0; j<CARDS_PER_PAGE; ++j, ++card, start += WORDS_PER_CARD) {
-                if (card_dirtyp(card)) {
-                    lispobj* end = start + WORDS_PER_CARD;
-                    if (end > limit) end = limit;
-                    int dirty = descriptors_scavenge(start, end, gen,
-                                                     card_stickymarked_p(card));
-                    root_vector_words_scanned += end - start;
-                    if (!dirty) gc_card_mark[card] = CARD_UNMARKED;
-                }
-            }
-        }
-        ++page;
-    } while (!page_ends_contiguous_block_p(page-1, gen));
-    return page;
-#endif
-}
-
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-/* PAGE_TYPE_SMALL_MIXED roots are walked object-by-object to avoid affecting any raw word.
- * By construction, objects will never span cards */
-static page_index_t scan_mixed_root_cards(page_index_t page, generation_index_t gen)
-{
-    do {
-        lispobj* start = (void*)page_address(page);
-        long card = addr_to_card_index(start);
-        if (cardseq_any_marked(card)) {
-            if (GC_LOGGING) fprintf(gc_activitylog(), "scan_roots subcard mixed %p\n", page_address(page));
-            lispobj* limit = start + page_words_used(page);
-            int j;
-            for (j=0; j<CARDS_PER_PAGE; ++j, ++card, start += WORDS_PER_CARD) {
-                if (card_dirtyp(card)) {
-                    lispobj* end = start + WORDS_PER_CARD;
-                    if (end > limit) end = limit;
-                    // heap_scavenge doesn't take kindly to inverted start+end
-                    if (start < limit) {
-                        heap_scavenge(start,  limit);
-                        if (!card_stickymarked_p(card) && !range_dirty_p(start, limit, gen))
-                            gc_card_mark[card] = CARD_UNMARKED;
-                    } else
-                        gc_card_mark[card] = CARD_UNMARKED;
-                }
-            }
-        }
-        ++page;
-    } while (!page_ends_contiguous_block_p(page-1, gen));
-    return page;
-}
-#endif
-
 /* Scavenge all generations greater than or equal to FROM.
  *
  * Under the current scheme when a generation is GCed, the generations
