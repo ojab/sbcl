@@ -506,6 +506,9 @@ int main(void)
     printf("#define RUST_IMMOBILE_CODEBLOB_TREE_VALUE_OFFSET %lu\n",
            (unsigned long)((lispobj)IMMOBILE_CODEBLOB_TREE - LOWTAG_MASK - STATIC_SPACE_START
                            + offsetof(struct symbol, value)));
+    printf("#define RUST_DYNSPACE_CODEBLOB_TREE_VALUE_OFFSET %lu\n",
+           (unsigned long)((lispobj)DYNSPACE_CODEBLOB_TREE - LOWTAG_MASK - STATIC_SPACE_START
+                           + offsetof(struct symbol, value)));
     printf("#define RUST_IMMOBILE_CODEBLOB_VECTOR_VALUE_OFFSET %lu\n",
            (unsigned long)((lispobj)IMMOBILE_CODEBLOB_VECTOR - LOWTAG_MASK - STATIC_SPACE_START
                            + offsetof(struct symbol, value)));

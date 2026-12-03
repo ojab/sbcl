@@ -20,8 +20,9 @@
 use core::ffi::{c_char, c_int, c_void};
 
 use crate::genesis::{
-    CONS_SIZE, GENCGC_CARD_BYTES, GENCGC_PAGE_BYTES, GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT,
-    HIGHEST_NORMAL_GENERATION,
+    CODE_HEADER_WIDETAG, CONS_SIZE, FUNCALLABLE_INSTANCE_WIDETAG, GENCGC_CARD_BYTES,
+    GENCGC_PAGE_BYTES, GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT, HIGHEST_NORMAL_GENERATION,
+    INSTANCE_POINTER_LOWTAG, LOWTAG_MASK,
 };
 use crate::offsets::{
     FREE_PAGE_FLAG, GENCGC_PAGE_WORDS, LARGE_OBJECT_SIZE, MAX_CONSES_PER_PAGE,
@@ -34,8 +35,10 @@ use crate::offsets::{
     PAGE_TYPE_UNBOXED, PAGE_WORDS_USED_MASK, SINGLE_OBJECT_FLAG, SIZEOF_GENERATION,
     SIZEOF_PAGE, WORD_SHIFT,
 };
-use crate::gc_common::page_address;
-use crate::support::{Lispobj, N_WORD_BYTES, lose};
+use crate::gc_common::{gc_search_space3, page_address};
+use crate::support::{
+    Lispobj, N_WORD_BYTES, is_lisp_pointer, lose, nil, object_size, widetag_of,
+};
 
 const PAGE_TYPE_UNBOXED_U32: c_int = PAGE_TYPE_UNBOXED as c_int;
 const PAGE_TYPE_BOXED_U32: c_int = PAGE_TYPE_BOXED as c_int;
@@ -51,6 +54,12 @@ unsafe extern "C" {
     fn sb_current_thread() -> *mut c_void;
     fn page_cards_all_marked_nonsticky(page: c_int) -> c_int;
     fn gc_heap_exhausted_error_or_lose(available: isize, requested: isize) -> !;
+    fn sb_gc_copy_object(
+        object: Lispobj,
+        nwords: usize,
+        region: *mut c_void,
+        page_type: c_int,
+    ) -> Lispobj;
 }
 
 unsafe extern "C" {
@@ -61,6 +70,8 @@ unsafe extern "C" {
     static mut bytes_allocated: usize;
     static mut gc_card_mark: *mut u8;
     static mut gc_card_table_mask: isize;
+    static mut from_space: c_char;
+    static mut new_space: c_char;
 }
 
 #[repr(C)]
@@ -102,6 +113,9 @@ pub static mut free_pages_lock: libc::pthread_mutex_t = libc::PTHREAD_MUTEX_INIT
 
 #[unsafe(no_mangle)]
 pub static mut record_new_regions_below: c_int = 0;
+
+#[unsafe(no_mangle)]
+pub static mut dynspace_codeblob_tree_snapshot: Lispobj = 0;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -193,7 +207,30 @@ unsafe fn set_page_bytes_used(page: c_int, value: usize) {
 }
 
 unsafe fn page_free_p(page: c_int) -> bool {
+    debug_assert!(page >= -1, "page index below the preceding sentinel");
+    if page < 0 {
+        return true;
+    }
     unsafe { page_type_of(page) as u32 == FREE_PAGE_FLAG as u32 }
+}
+
+unsafe fn page_single_obj_p(page: c_int) -> bool {
+    debug_assert!(page >= -1);
+    if page < 0 {
+        return false;
+    }
+    debug_assert!(page < unsafe { page_table_pages });
+    unsafe { page_type_of(page) as u32 & SINGLE_OBJECT_FLAG as u32 != 0 }
+}
+
+unsafe fn page_scan_start(page: c_int) -> *mut u8 {
+    unsafe { page_address(page).sub(page_scan_start_offset(page)) }
+}
+
+unsafe fn set_page_need_to_zero(page: c_int, value: bool) {
+    let slot = unsafe { page_ptr(page).add(OFFSET_PAGE__WORDS_USED).cast::<u16>() };
+    let old = unsafe { slot.read_unaligned() };
+    unsafe { slot.write_unaligned((old & !1) | value as u16) };
 }
 
 unsafe fn page_starts_contiguous_block_p(page: c_int) -> bool {
@@ -899,4 +936,287 @@ fn mixed_region() -> *mut u8 {
 
 fn make_filler_header(nwords: usize) -> Lispobj {
     ((nwords as Lispobj) << 32) | crate::genesis::FILLER_WIDETAG as Lispobj
+}
+
+unsafe fn generation_bytes_allocated(generation: c_char) -> *mut u64 {
+    debug_assert!(
+        generation >= 0 && (generation as usize) < NUM_GENERATIONS,
+        "generation {generation} out of range"
+    );
+    let base = core::ptr::addr_of_mut!(generations).cast::<u8>();
+    unsafe {
+        base.add(generation as usize * SIZEOF_GENERATION + OFFSET_GENERATION__BYTES_ALLOCATED)
+            .cast::<u64>()
+    }
+}
+
+/// # Safety
+///
+/// PAGE, PAGE_TYPE and GEN must describe one page of a single-object
+/// allocation, and that page must still belong to FROM-SPACE.
+unsafe fn check_and_set_pte_fields(
+    page: c_int,
+    first_page: c_int,
+    old_allocated: c_int,
+    new_allocated: c_int,
+    new_gen: c_char,
+) {
+    debug_assert_eq!(unsafe { page_type_of(page) as c_int }, old_allocated);
+    debug_assert_eq!(unsafe { page_gen(page) as c_int }, unsafe { from_space } as c_int);
+    debug_assert_eq!(
+        unsafe { page_scan_start_offset(page) },
+        npage_bytes(page - first_page),
+        "page does not start a contiguous block"
+    );
+    unsafe {
+        set_page_gen(page, new_gen);
+        set_page_type(page, new_allocated as u8);
+    }
+}
+
+/// Free trailing pages of a shrunken large object and reassign the
+/// generation / page type of the pages it keeps.
+///
+/// # Safety
+///
+/// FIRST_PAGE starts a single-object allocation containing an object of
+/// NWORDS words.  NEW_GEN is a valid generation and NEW_ALLOCATED is a
+/// valid page type (possibly with SINGLE_OBJECT_FLAG).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adjust_obj_ptes(
+    first_page: c_int,
+    nwords: isize,
+    new_gen: c_char,
+    new_allocated: c_int,
+) -> usize {
+    debug_assert!(first_page >= 0, "negative page index");
+    debug_assert!(nwords > 0, "object must occupy at least one word");
+    debug_assert!(
+        new_gen >= 0 && (new_gen as usize) < NUM_GENERATIONS,
+        "generation {new_gen} out of range"
+    );
+    let old_allocated = unsafe { page_type_of(first_page) as c_int };
+    let mut remaining_bytes = nwords * N_WORD_BYTES as isize;
+    let n_full_pages = nwords / (GENCGC_PAGE_BYTES as isize / N_WORD_BYTES as isize);
+    let excess = remaining_bytes as usize & (GENCGC_PAGE_BYTES as usize - 1);
+    let final_page = first_page + (n_full_pages as c_int - 1) + (excess != 0) as c_int;
+
+    if (!(n_full_pages != 0)
+        || unsafe { page_words_used(first_page + n_full_pages as c_int - 1) }
+            == GENCGC_PAGE_WORDS)
+        && (excess == 0 || unsafe { page_bytes_used(final_page) } == excess)
+        && unsafe { page_starts_contiguous_block_p(1 + final_page) }
+    {
+        if old_allocated == new_allocated {
+            for page in first_page..=final_page {
+                unsafe { set_page_gen(page, new_gen) };
+            }
+        } else {
+            for page in first_page..=final_page {
+                unsafe {
+                    set_page_type(page, new_allocated as u8);
+                    set_page_gen(page, new_gen);
+                }
+            }
+        }
+        return 0;
+    }
+
+    debug_assert!(unsafe { page_starts_contiguous_block_p(first_page) });
+    let mut page = first_page;
+    while remaining_bytes > GENCGC_PAGE_BYTES as isize {
+        debug_assert_eq!(
+            unsafe { page_words_used(page) },
+            GENCGC_PAGE_WORDS,
+            "interior page of a large object is not full"
+        );
+        unsafe {
+            check_and_set_pte_fields(
+                page,
+                first_page,
+                old_allocated,
+                new_allocated,
+                new_gen,
+            )
+        };
+        remaining_bytes -= GENCGC_PAGE_BYTES as isize;
+        page += 1;
+    }
+
+    debug_assert!(unsafe { page_bytes_used(page) } as isize >= remaining_bytes);
+    unsafe {
+        check_and_set_pte_fields(page, first_page, old_allocated, new_allocated, new_gen)
+    };
+
+    let mut prev_bytes_used = unsafe { page_bytes_used(page) };
+    unsafe { set_page_bytes_used(page, remaining_bytes as usize) };
+    let mut bytes_freed = prev_bytes_used - remaining_bytes as usize;
+
+    page += 1;
+    while prev_bytes_used == GENCGC_PAGE_BYTES as usize
+        && unsafe { page_gen(page) as c_int } == unsafe { from_space } as c_int
+        && unsafe { page_type_of(page) as c_int } == old_allocated
+        && unsafe { page_scan_start_offset(page) } == npage_bytes(page - first_page)
+    {
+        debug_assert!(unsafe { page_cards_all_marked_nonsticky(page) } != 0);
+        // The tail of a shrunken object must already have been zeroed.
+        let words = page_address(page).cast::<Lispobj>();
+        for i in 0..(GENCGC_PAGE_BYTES as usize / N_WORD_BYTES) {
+            debug_assert_eq!(
+                unsafe { words.add(i).read_unaligned() },
+                0,
+                "non-zeroed trailer of shrunken object"
+            );
+        }
+        prev_bytes_used = unsafe { page_bytes_used(page) };
+        unsafe { set_page_need_to_zero(page, true) };
+        unsafe { set_page_bytes_used(page, 0) };
+        unsafe { reset_page_flags(page) };
+        bytes_freed += prev_bytes_used;
+        page += 1;
+    }
+
+    debug_assert!(bytes_freed != 0, "shrinking freed no bytes");
+    bytes_freed
+}
+
+/// `copy_potential_large_object`: promote a large object in place, or
+/// copy it normally.
+///
+/// # Safety
+///
+/// OBJECT is a tagged pointer into FROM-SPACE and NWORDS is its even
+/// object size.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn copy_potential_large_object(
+    object: Lispobj,
+    nwords: isize,
+    region: *mut c_void,
+    page_type: c_int,
+) -> Lispobj {
+    debug_assert!(is_lisp_pointer(object), "object must be tagged");
+    debug_assert!(nwords > 0 && nwords & 1 == 0, "object size must be even");
+    let first_page = crate::gc_common::find_page_index(object as *mut c_void);
+    debug_assert!(first_page >= 0, "object is not in dynamic space");
+    debug_assert_eq!(
+        unsafe { page_gen(first_page) as c_int },
+        unsafe { from_space } as c_int,
+        "object is not in from-space"
+    );
+
+    let nbytes = nwords as usize * N_WORD_BYTES;
+    let page_bytes = GENCGC_PAGE_BYTES as usize;
+    let rounded = (nbytes + page_bytes - 1) & !(page_bytes - 1);
+    if unsafe { page_single_obj_p(first_page) }
+        && (nbytes >= LARGE_OBJECT_SIZE || rounded - nbytes < rounded / 128)
+    {
+        let mut page_type = page_type;
+        if page_type == PAGE_TYPE_BOXED_U32 || page_type == PAGE_TYPE_SMALL_MIXED_U32 {
+            page_type = PAGE_TYPE_MIXED_U32;
+        }
+        let new_allocated = SINGLE_FLAG | page_type;
+        let new_gen = unsafe { new_space };
+        let bytes_freed = unsafe { adjust_obj_ptes(first_page, nwords, new_gen, new_allocated) };
+
+        unsafe {
+            *generation_bytes_allocated(from_space) -= (bytes_freed + nbytes) as u64;
+            *generation_bytes_allocated(new_gen) += nbytes as u64;
+            bytes_allocated -= bytes_freed;
+            crate::globals::gc_in_situ_live_nwords += nbytes >> WORD_SHIFT;
+        }
+        if boxed_type_p(page_type) {
+            unsafe { add_new_area(first_page, 0, nbytes) };
+        } else {
+            unsafe { new_unboxed_areas = 1 };
+        }
+        return object;
+    }
+    unsafe { sb_gc_copy_object(object, nwords as usize, region, page_type) }
+}
+
+/// Copy an unboxed object into the unboxed allocation region.
+///
+/// # Safety
+///
+/// OBJECT is a tagged pointer into FROM-SPACE and NWORDS is its object
+/// size.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn copy_unboxed_object(object: Lispobj, nwords: isize) -> Lispobj {
+    debug_assert!(is_lisp_pointer(object), "object must be tagged");
+    debug_assert!(nwords > 0, "object must occupy at least one word");
+    let region = unsafe { core::ptr::addr_of_mut!(gc_alloc_region[2]).cast::<c_void>() };
+    unsafe {
+        sb_gc_copy_object(object, nwords as usize, region, PAGE_TYPE_UNBOXED_U32)
+    }
+}
+
+fn gc_search_space(start: *mut Lispobj, pointer: *mut c_void) -> *mut Lispobj {
+    // SAFETY: START begins a space and POINTER is inside it.
+    unsafe {
+        gc_search_space3(
+            pointer,
+            start,
+            (1 + ((pointer as Lispobj) | LOWTAG_MASK as Lispobj)) as *mut c_void,
+        )
+    }
+}
+
+fn static_symbol_value(offset: usize) -> Lispobj {
+    // SAFETY: static space is mapped.
+    unsafe { *((crate::globals::STATIC_SPACE_START + offset) as *const Lispobj) }
+}
+
+/// Find the object containing POINTER in dynamic space.
+///
+/// # Safety
+///
+/// POINTER may be any address, including one outside dynamic space.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn search_dynamic_space(pointer: *mut c_void) -> *mut Lispobj {
+    let page_index = crate::gc_common::find_page_index(pointer);
+    if unsafe { page_free_p(page_index) } {
+        return core::ptr::null_mut();
+    }
+
+    let page_type = unsafe { page_type_of(page_index) as c_int } & PAGE_TYPE_MASK as c_int;
+    if page_type == PAGE_TYPE_CODE_U32
+        && unsafe { page_gen(page_index) as c_int } == 0
+    {
+        let snapshot = unsafe { dynspace_codeblob_tree_snapshot };
+        let tree = if snapshot != 0 {
+            snapshot
+        } else {
+            static_symbol_value(crate::offsets::DYNSPACE_CODEBLOB_TREE_VALUE_OFFSET)
+        };
+        let node = unsafe {
+            crate::search::brothertree_find_lesseql(pointer as usize, tree)
+        };
+        if node != nil() {
+            let found = unsafe {
+                *((node - INSTANCE_POINTER_LOWTAG as Lispobj + 8) as *const *mut Lispobj)
+            };
+            let widetag = unsafe { widetag_of(found.cast()) };
+            if widetag != CODE_HEADER_WIDETAG && widetag != FUNCALLABLE_INSTANCE_WIDETAG {
+                lose(b"header not OK for code page\0");
+            }
+            let nwords = unsafe { object_size(found) };
+            let upper_bound = unsafe { found.add(nwords as usize) };
+            if pointer < upper_bound.cast() {
+                return found;
+            }
+        }
+    }
+
+    let limit = unsafe {
+        page_address(page_index).add(page_bytes_used(page_index))
+    };
+    if pointer > limit.cast() {
+        return core::ptr::null_mut();
+    }
+    let start = if page_type == PAGE_TYPE_SMALL_MIXED_U32 || page_type == PAGE_TYPE_CONS_U32 {
+        ((pointer as usize) & !(GENCGC_CARD_BYTES as usize - 1)) as *mut Lispobj
+    } else {
+        unsafe { page_scan_start(page_index).cast() }
+    };
+    gc_search_space(start, pointer)
 }
