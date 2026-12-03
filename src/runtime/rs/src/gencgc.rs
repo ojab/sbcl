@@ -21,10 +21,11 @@ use core::ffi::{c_char, c_int, c_void};
 
 use crate::genesis::{
     BIGNUM_WIDETAG, CODE_HEADER_WIDETAG, COMPLEX_BASE_STRING_WIDETAG, CONS_SIZE, FILLER_WIDETAG,
-    FUNCALLABLE_INSTANCE_WIDETAG, FUN_POINTER_LOWTAG, GENCGC_CARD_BYTES, GENCGC_PAGE_BYTES,
-    GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT, HIGHEST_NORMAL_GENERATION, INSTANCE_POINTER_LOWTAG, INSTANCE_WIDETAG,
-    LIST_POINTER_LOWTAG, LOWTAG_MASK, OTHER_IMMEDIATE_0_LOWTAG, OTHER_POINTER_LOWTAG,
-    PSEUDO_STATIC_GENERATION, SIMPLE_FUN_WIDETAG, SIMPLE_VECTOR_WIDETAG, WIDETAG_MASK,
+    FDEFN_WIDETAG, FUNCALLABLE_INSTANCE_WIDETAG, FUN_POINTER_LOWTAG, GENCGC_CARD_BYTES,
+    GENCGC_PAGE_BYTES, GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT, HIGHEST_NORMAL_GENERATION,
+    INSTANCE_POINTER_LOWTAG, INSTANCE_WIDETAG, LIST_POINTER_LOWTAG, LOWTAG_MASK,
+    OTHER_IMMEDIATE_0_LOWTAG, OTHER_POINTER_LOWTAG, PSEUDO_STATIC_GENERATION,
+    SIMPLE_FUN_WIDETAG, SIMPLE_VECTOR_WIDETAG, SYMBOL_WIDETAG, WIDETAG_MASK,
 };
 use crate::offsets::{
     FREE_PAGE_FLAG, GENCGC_PAGE_WORDS, LARGE_OBJECT_SIZE, MAX_CONSES_PER_PAGE,
@@ -39,8 +40,8 @@ use crate::offsets::{
 };
 use crate::gc_common::{gc_search_space3, page_address};
 use crate::support::{
-    Lispobj, N_WORD_BYTES, is_cons_half, is_lisp_pointer, lose, native_pointer, nil,
-    object_size, widetag_of,
+    Lispobj, N_WORD_BYTES, header_widetag, instance_layout, is_cons_half, is_lisp_pointer,
+    layout_object, lose, native_pointer, nil, object_size, widetag_of,
 };
 
 const PAGE_TYPE_UNBOXED_U32: c_int = PAGE_TYPE_UNBOXED as c_int;
@@ -1913,6 +1914,7 @@ pub unsafe extern "C" fn pin_object(object: Lispobj) {
 const CARDS_PER_PAGE: usize = (GENCGC_PAGE_BYTES / GENCGC_CARD_BYTES) as usize;
 const CARD_MARKED: u8 = 0;
 const STICKY_MARK: u8 = 2;
+const CARD_UNMARKED: u8 = 0xff;
 
 /// `fun_code_header`.
 ///
@@ -2070,6 +2072,164 @@ pub unsafe extern "C" fn pin_exact_root(obj: Lispobj) {
         );
     }
     unsafe { pin_object(obj) };
+}
+
+/// # Safety
+///
+/// PTR may be any word from the heap; non-pointers are simply accepted.
+unsafe fn ptr_ok_to_writeprotect(ptr: Lispobj, generation: c_char) -> bool {
+    let index = crate::gc_common::find_page_index(ptr as *mut c_void);
+    if index != -1 {
+        let pointee_gen = unsafe { page_gen(index) };
+        if (pointee_gen < generation || pointee_gen as c_int == SCRATCH_GENERATION as c_int)
+            && (unsafe { page_type_of(index) } as c_int & OPEN_REGION_PAGE_FLAG as c_int != 0
+                || ptr & (GENCGC_PAGE_BYTES as Lispobj - 1)
+                    < unsafe { page_bytes_used(index) } as Lispobj)
+        {
+            return false;
+        }
+    } else if crate::support::immobile_space_p(ptr)
+        && other_immediate_lowtag_p(unsafe { *native_pointer(ptr).cast::<Lispobj>() })
+    {
+        let header = unsafe { *native_pointer(ptr).cast::<Lispobj>() };
+        let mut pointee_gen = generation;
+        if header_widetag(header) == SIMPLE_FUN_WIDETAG {
+            if is_lisp_pointer(ptr) && lowtag_of(ptr) == FUN_POINTER_LOWTAG {
+                let fun = (ptr - FUN_POINTER_LOWTAG as Lispobj) as *const u8;
+                let code = unsafe { fun_code_header(fun) };
+                if crate::support::immobile_space_p(code as Lispobj)
+                    && unsafe { widetag_of(code.cast()) } == CODE_HEADER_WIDETAG
+                {
+                    pointee_gen = unsafe { crate::immobile_space::immobile_obj_generation(code) } as c_char;
+                }
+            }
+        } else {
+            pointee_gen = unsafe {
+                crate::immobile_space::immobile_obj_generation(native_pointer(ptr).cast())
+            } as c_char;
+        }
+        if pointee_gen < generation || pointee_gen as c_int == SCRATCH_GENERATION as c_int {
+            return false;
+        }
+    }
+    true
+}
+
+/// Helper for `update_writeprotection`: find an old-to-young pointer.
+///
+/// # Safety
+///
+/// WHERE and LIMIT must bound a contiguous range of objects.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn range_dirty_p(
+    where_: *mut Lispobj,
+    limit: *mut Lispobj,
+    generation: c_char,
+) -> *mut Lispobj {
+    let mut where_ = where_;
+    while where_ < limit {
+        let mut word = unsafe { *where_ };
+        let nwords;
+        if is_cons_half(word) {
+            if is_lisp_pointer(word) && !unsafe { ptr_ok_to_writeprotect(word, generation) } {
+                return where_;
+            }
+            word = unsafe { *where_.add(1) };
+            if is_lisp_pointer(word) && !unsafe { ptr_ok_to_writeprotect(word, generation) } {
+                return where_;
+            }
+            nwords = 2;
+        } else {
+            let widetag = unsafe { widetag_of(where_.cast()) };
+            nwords = unsafe { object_size(where_.cast()) };
+            if crate::support::leaf_obj_widetag_p(widetag) {
+                where_ = unsafe { where_.add(nwords as usize) };
+                continue;
+            }
+            if crate::support::instanceoid_widetag_p(widetag) {
+                let layout = unsafe { instance_layout(where_.cast()) };
+                if layout != 0 {
+                    if !unsafe { ptr_ok_to_writeprotect(layout, generation) } {
+                        return where_;
+                    }
+                    if unsafe { crate::gc_common::lockfree_list_node_layout_p(layout_object(layout)) }
+                        && !unsafe { ptr_ok_to_writeprotect(*where_.add(1), generation) }
+                    {
+                        return where_;
+                    }
+                }
+            } else if widetag == SYMBOL_WIDETAG || widetag == FDEFN_WIDETAG {
+                let index = unsafe { crate::immobile_space::fdefn_linkage_index(where_.cast()) };
+                let function = unsafe { crate::immobile_space::linkage_cell_function(index) };
+                if !unsafe { ptr_ok_to_writeprotect(function, generation) } {
+                    return where_;
+                }
+            }
+            let mut index = 1;
+            while index < nwords {
+                if is_lisp_pointer(unsafe { *where_.add(index as usize) })
+                    && !unsafe { ptr_ok_to_writeprotect(*where_.add(index as usize), generation) }
+                {
+                    return where_;
+                }
+                index += 1;
+            }
+        }
+        where_ = unsafe { where_.add(nwords as usize) };
+    }
+    core::ptr::null_mut()
+}
+
+#[inline]
+unsafe fn cardseq_any_sticky_mark(card: usize) -> bool {
+    let mut i = 0;
+    while i < CARDS_PER_PAGE {
+        if unsafe { *gc_card_mark.add(card + i) } == STICKY_MARK {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Write-protect a range of pages when no young pointer witnesses remain.
+///
+/// # Safety
+///
+/// FIRST_PAGE..=LAST_PAGE must describe live boxed pages, and WHERE..LIMIT
+/// must describe the objects being protected.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn update_writeprotection(
+    first_page: c_int,
+    last_page: c_int,
+    where_: *mut Lispobj,
+    limit: *mut Lispobj,
+) -> *mut Lispobj {
+    debug_assert!(unsafe { !page_free_p(first_page) });
+    debug_assert!(unsafe { page_words_used(first_page) } != 0);
+    if !unsafe { page_boxed_p(first_page) } {
+        return core::ptr::null_mut();
+    }
+
+    let mut page = first_page;
+    while page <= last_page {
+        if unsafe { cardseq_any_sticky_mark(crate::gc_common::page_to_card_index(page as usize)) } {
+            return core::ptr::null_mut();
+        }
+        page += 1;
+    }
+
+    let witness = unsafe { range_dirty_p(where_, limit, page_gen(first_page)) };
+    if !witness.is_null() {
+        return witness;
+    }
+
+    page = first_page;
+    while page <= last_page {
+        unsafe { assign_page_card_marks(page, CARD_UNMARKED) };
+        page += 1;
+    }
+    core::ptr::null_mut()
 }
 
 #[cfg(test)]

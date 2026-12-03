@@ -1258,7 +1258,7 @@ unsafe fn younger_p(thing: Lispobj, generation: c_int, keep_gen: c_int, new_gen:
 }
 
 /// `fixedobj_points_to_younger_p`.
-unsafe fn fdefn_linkage_index(fdefn: *const c_void) -> c_int {
+pub(crate) unsafe fn fdefn_linkage_index(fdefn: *const c_void) -> c_int {
     // SAFETY: FDEFN has a bits slot.
     unsafe {
         let bits = word(fdefn, OFFSET_FDEFN__BITS);
@@ -1278,7 +1278,7 @@ unsafe fn symbol_linkage_index(symbol: *const c_void) -> c_int {
     }
 }
 
-unsafe fn linkage_cell_function(index: c_int) -> Lispobj {
+pub(crate) unsafe fn linkage_cell_function(index: c_int) -> Lispobj {
     // SAFETY: the linkage cell index is valid.
     unsafe {
         if index == 0 {

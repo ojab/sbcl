@@ -276,6 +276,8 @@ extern void preserve_pointer(os_context_register_t, void*);
 extern void sticky_preserve_pointer(os_context_register_t, void*);
 extern void pin_exact_root(lispobj);
 extern void impart_mark_stickiness(lispobj);
+extern lispobj* range_dirty_p(lispobj*, lispobj*, generation_index_t);
+extern lispobj* update_writeprotection(page_index_t, page_index_t, lispobj*, lispobj*);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -908,61 +910,6 @@ static void obliterate_nonpinned_words()
  * Note: 'ptr' is _sometimes_ an ambiguous pointer - we do not utilize the layout bitmap
  * when scanning instances for pointers, so we will occasionally see a raw word for 'ptr'.
  * Also, 'ptr might not have a lowtag (such as lockfree list node successor), */
-static bool ptr_ok_to_writeprotect(lispobj ptr, generation_index_t gen)
-{
-    page_index_t index;
-    lispobj __attribute__((unused)) header;
-
-    /* Check that it's in the dynamic space */
-    if ((index = find_page_index((void*)ptr)) != -1) {
-            int pointee_gen = page_table[index].gen;
-            if (/* Does it point to a younger or the temp. generation? */
-                (pointee_gen < gen || pointee_gen == SCRATCH_GENERATION) &&
-                /* and an in-use part of the page?
-                 * Formerly this examined the bounds of each open region,
-                 * but that is extra work with little benefit. It is faster
-                 * to treat all of any page with an open region as in-use.
-                 * It will self-correct when the region gets closed */
-                ((page_table[index].type & OPEN_REGION_PAGE_FLAG)
-                 || (ptr & (GENCGC_PAGE_BYTES-1)) < page_bytes_used(index)))
-                return 0;
-        }
-#ifdef LISP_FEATURE_IMMOBILE_SPACE
-        else if (immobile_space_p(ptr) &&
-                 other_immediate_lowtag_p(header = *native_pointer(ptr))) {
-            // This is *possibly* a pointer to an object in immobile space,
-            // given that above two conditions were satisfied.
-            // But unlike in the dynamic space case, we need to read a byte
-            // from the object to determine its generation, which requires care.
-            // Consider an unboxed word that looks like a pointer to a word that
-            // looks like simple-fun-widetag. We can't naively back up to the
-            // underlying code object since the alleged header might not be one.
-            int pointee_gen = gen; // Make comparison fail if we fall through
-            switch (header_widetag(header)) {
-            case SIMPLE_FUN_WIDETAG:
-                if (functionp(ptr)) {
-                    lispobj* code = (lispobj*)fun_code_header(FUNCTION(ptr));
-                    // This is a heuristic, since we're not actually looking for
-                    // an object boundary. Precise scanning of 'page' would obviate
-                    // the guard conditions here.
-                    if (immobile_space_p((lispobj)code)
-                        && widetag_of(code) == CODE_HEADER_WIDETAG)
-                        pointee_gen = immobile_obj_generation(code);
-                }
-                break;
-            default:
-                pointee_gen = immobile_obj_generation(native_pointer(ptr));
-            }
-            // A bogus generation number implies a not-really-pointer,
-            // but it won't cause misbehavior.
-            if (pointee_gen < gen || pointee_gen == SCRATCH_GENERATION) {
-                return 0;
-            }
-        }
-#endif
-    return 1;
-}
-
 #ifndef LISP_FEATURE_SOFT_CARD_MARKS
 static inline void protect_page(void* page_addr)
 {
@@ -970,150 +917,6 @@ static inline void protect_page(void* page_addr)
     gc_card_mark[addr_to_card_index(page_addr)] = CARD_UNMARKED;
 }
 #endif
-
-#define LOCKFREE_LIST_NEXT(x) ((struct list_node*)x)->_node_next
-
-/* Helper function for update_writeprotection.
- * If the [where,limit) contain an old->young pointer, then return
- * the address - or approximate address - containing such pointer.
- * The return value is used as a boolean, but if debugging, you might
- * want to see the address */
-static lispobj* range_dirty_p(lispobj* where, lispobj* limit, generation_index_t gen)
-{
-    sword_t nwords;
-    for ( ; where < limit ; where += nwords ) {
-        lispobj word = *where;
-        if (is_cons_half(word)) {
-            if (is_lisp_pointer(word) && !ptr_ok_to_writeprotect(word, gen)) return where;
-            word = where[1];
-            if (is_lisp_pointer(word) && !ptr_ok_to_writeprotect(word, gen)) return where;
-            nwords = 2;
-            continue;
-        }
-        int widetag = widetag_of(where);
-        gc_dcheck(widetag != CODE_HEADER_WIDETAG); // This can't be called on a code page
-        nwords = sizetab[widetag](where);
-        if (leaf_obj_widetag_p(widetag)) continue; // Do nothing
-#ifdef LISP_FEATURE_COMPACT_INSTANCE_HEADER
-        if (instanceoid_widetag_p(widetag)) {
-            // instance_layout works on funcallable or regular instances
-            // and we have to specially check it because it's in the upper
-            // bytes of the 0th word.
-            lispobj layout = instance_layout(where);
-            if (layout) {
-                if (!ptr_ok_to_writeprotect(layout, gen)) return where;
-                if (lockfree_list_node_layout_p(LAYOUT(layout)) &&
-                    !ptr_ok_to_writeprotect(LOCKFREE_LIST_NEXT(where), gen))
-                    return where;
-            }
-        }
-#else
-        if (widetag == INSTANCE_WIDETAG) {
-            // instance_layout works only on regular instances,
-            // we don't have to treat it specially but we do have to
-            // check for lockfree list nodes.
-            lispobj layout = instance_layout(where);
-            if (layout && lockfree_list_node_layout_p(LAYOUT(layout)) &&
-                !ptr_ok_to_writeprotect(LOCKFREE_LIST_NEXT(where), gen))
-                return where;
-        }
-#endif
-#ifdef LISP_FEATURE_LINKAGE_SPACE
-        else if (widetag == SYMBOL_WIDETAG || widetag == FDEFN_WIDETAG) {
-            struct fdefn* f = (void*)where;
-            if (!ptr_ok_to_writeprotect(linkage_cell_function(fdefn_linkage_index(f)), gen))
-                return where;
-        }
-#endif
-        // Scan all the rest of the words even if some of them are raw bits.
-        // At worst this overestimates the set of pointer words.
-        sword_t index;
-        for (index=1; index<nwords; ++index)
-            if (is_lisp_pointer(where[index]) && !ptr_ok_to_writeprotect(where[index], gen))
-                return where;
-    }
-    return 0;
-}
-
-/* Given a range of pages at least one of which is not WPed (logically or physically,
- * depending on SOFT_CARD_MARKS), scan all those pages for pointers to younger generations.
- * If no such pointers are found, then write-protect the range.
- *
- * Care is taken to check for pointers to any open allocation regions,
- * which by design contain younger objects.
- *
- * If we find a word which is a witness for the inability to apply write-protection,
- * then return the address of the object containing the witness pointer.
- * Otherwise return 0. The word address is just for debugging; there are cases
- * where we don't apply write protectection, but nonetheless return 0.
- *
- * This function is still buggy, but not in a fatal way.
- * The issue is that for any kind of weak object - hash-table vector,
- * weak pointer, or weak simple-vector, we skip scavenging the object
- * which might leave some pointers to younger generation objects
- * which will later be smashed when processing weak objects.
- * That is, the referent is non-live. But when we scanned this page range,
- * it looks like it still had the pointer to the younger object.
- * To get this really right, we would have to wait until after weak objects
- * have been processed.
- * It may or may not be possible to get verify_range to croak
- * about suboptimal application of WP. Possibly not, because of the hack
- * for pinned pages without soft card marking (which won't WP).
- *
- * See also 'doc/internals-notes/fdefn-gc-safety' for execution schedules
- * that lead to invariant loss with FDEFNs. This might not be a problem
- * in practice. At least it seems like it never has been.
- */
-static lispobj*
-update_writeprotection(page_index_t first_page, page_index_t last_page,
-                       lispobj* where, lispobj* limit)
-{
-    /* Shouldn't be a free page. */
-    gc_dcheck(!page_free_p(first_page)); // Implied by the next assertion
-    gc_assert(page_words_used(first_page) != 0);
-
-    if (!ENABLE_PAGE_PROTECTION) return 0;
-    if (!page_boxed_p(first_page)) return 0;
-
-    page_index_t page;
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-    /* If any page is referenced from the stack (mark byte = 2), then we're
-     * can not apply protection even if we see no witness, because the
-     * absence of synchronization between mutator and GC means that the next
-     * instruction issued when the mutator resumes might create the witness,
-     * and it thinks it already marked a card */
-    for (page = first_page; page <= last_page; ++page)
-        if (cardseq_any_sticky_mark(page_to_card_index(page))) return 0;
-#else
-    /* Skip if any page is pinned.
-     * The 'pinned' check is sort of bogus but sort of necessary,
-     * but doesn't completely fix the problem that it tries to, which is
-     * passing a memory address to the OS for it to write into.
-     * An object on a never-written protected page would still fail.
-     * It's probably rare to pass boxed pages to the OS, but it could be
-     * to read fixnums into a simple-vector. */
-    for (page = first_page; page <= last_page; ++page)
-        if (gc_page_pins[page]) return 0;
-#endif
-
-    /* Now we attempt to find any 1 "witness" that the pages should NOT be protected.
-     * If such witness is found, then return without doing anything, otherwise
-     * apply protection to the range. */
-    lispobj* witness = range_dirty_p(where, limit, page_table[first_page].gen);
-    if (witness) return witness;
-
-    for (page = first_page; page <= last_page; ++page) {
-#ifdef LISP_FEATURE_SOFT_CARD_MARKS
-        // Don't worry, the cards are all clean - if any card mark was sticky,
-        // then we would have bailed out as the first thing (way up above).
-        assign_page_card_marks(page, CARD_UNMARKED);
-#else
-        // Try to avoid a system call
-        if (!PAGE_WRITEPROTECTED_P(page)) protect_page(page_address(page));
-#endif
-    }
-    return 0;
-}
 
 /* Decide if this single-object page holds a normal simple-vector.
  * "Normal" now includes non-weak address-insensitive k/v vectors */
