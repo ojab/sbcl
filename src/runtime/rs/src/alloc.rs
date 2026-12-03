@@ -180,7 +180,7 @@ unsafe extern "C" {
     fn os_sem_init(sem: *mut c_void, value: c_uint);
     fn gc_gen_report_to_file(filedes: c_int, file: *mut libc::FILE);
     fn do_pending_interrupt();
-    fn corruption_warning_and_maybe_lose(fmt: *mut c_char);
+    fn corruption_warning_and_maybe_lose(fmt: *mut c_char, ...);
     static mut gc_alloc_region: u8;
     static mut generations: u8;
     static mut dynamic_space_size: usize;

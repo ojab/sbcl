@@ -441,6 +441,21 @@ int main(void)
     printf("#define RUST_REAL_SIGSET_SIZE_BYTES %d\n", NSIG / 8);
     /* backtrace.c's describe_thread_state prints the pending handler. */
     OFFSET(interrupt_data, pending_handler);
+    OFFSET(interrupt_data, pending_signal);
+    OFFSET(interrupt_data, pending_info);
+    printf("#define RUST_NSIG %d\n", NSIG);
+    printf("#define RUST_MAX_INTERRUPTS %d\n", MAX_INTERRUPTS);
+    printf("#define RUST_TRAP_HALT %d\n", trap_Halt);
+    printf("#define RUST_TRAP_PENDING_INTERRUPT %d\n", trap_PendingInterrupt);
+    printf("#define RUST_TRAP_CERROR %d\n", trap_Cerror);
+    printf("#define RUST_TRAP_BREAKPOINT %d\n", trap_Breakpoint);
+    printf("#define RUST_TRAP_FUN_END_BREAKPOINT %d\n", trap_FunEndBreakpoint);
+    printf("#define RUST_TRAP_SINGLE_STEP_AROUND %d\n", trap_SingleStepAround);
+    printf("#define RUST_TRAP_SINGLE_STEP_BEFORE %d\n", trap_SingleStepBefore);
+    printf("#define RUST_TRAP_INVALID_ARG_COUNT %d\n", trap_InvalidArgCount);
+    printf("#define RUST_TRAP_MEMORY_FAULT_EMULATION %d\n", trap_MemoryFaultEmulation);
+    printf("#define RUST_TRAP_UNINITIALIZED_LOAD %d\n", trap_UninitializedLoad);
+    printf("#define RUST_TRAP_ERROR %d\n", trap_Error);
     /* arena.c: the arena's slots and the per-thread allocation hints. */
     OFFSET(arena, uw_current_block);
     OFFSET(arena, uw_first_block);
@@ -732,6 +747,19 @@ int main(void)
                            + offsetof(struct symbol, value)));
     printf("#define RUST_SUB_GC_FNAME_INDEX %d\n", SUB_GC_fname_index);
     printf("#define RUST_POST_GC_FNAME_INDEX %d\n", POST_GC_fname_index);
+    printf("#define RUST_INTERNAL_ERROR_FNAME_INDEX %d\n", INTERNAL_ERROR_fname_index);
+    printf("#define RUST_CONTROL_STACK_EXHAUSTED_ERROR_FNAME_INDEX %d\n",
+           CONTROL_STACK_EXHAUSTED_ERROR_fname_index);
+    printf("#define RUST_BINDING_STACK_EXHAUSTED_ERROR_FNAME_INDEX %d\n",
+           BINDING_STACK_EXHAUSTED_ERROR_fname_index);
+    printf("#define RUST_ALIEN_STACK_EXHAUSTED_ERROR_FNAME_INDEX %d\n",
+           ALIEN_STACK_EXHAUSTED_ERROR_fname_index);
+    printf("#define RUST_UNDEFINED_ALIEN_VARIABLE_ERROR_FNAME_INDEX %d\n",
+           UNDEFINED_ALIEN_VARIABLE_ERROR_fname_index);
+    printf("#define RUST_MEMORY_FAULT_ERROR_FNAME_INDEX %d\n",
+           MEMORY_FAULT_ERROR_fname_index);
+    printf("#define RUST_UNHANDLED_TRAP_ERROR_FNAME_INDEX %d\n",
+           UNHANDLED_TRAP_ERROR_fname_index);
 
     /* parse.c also needs a few values that only the arch and symbol
      * headers know: the register count, and the tls index of

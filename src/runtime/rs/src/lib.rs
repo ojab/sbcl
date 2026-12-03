@@ -210,6 +210,18 @@ mod traceroot;
     lisp_feature_linux,
     lisp_feature_x86_64,
     lisp_feature_sb_thread,
+    lisp_feature_generational,
+    lisp_feature_immobile_space,
+    lisp_feature_relocatable_static_space,
+    lisp_feature_c_stack_is_control_stack,
+    not(lisp_feature_sb_safepoint),
+    not(lisp_feature_mark_region_gc)
+))]
+mod interrupt;
+#[cfg(all(
+    lisp_feature_linux,
+    lisp_feature_x86_64,
+    lisp_feature_sb_thread,
     lisp_feature_linkage_space,
     lisp_feature_immobile_space,
     lisp_feature_soft_card_marks,

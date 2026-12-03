@@ -364,6 +364,28 @@ ifndef LISP_FEATURE_SB_SAFEPOINT
 RUST_PORTED_SRC += safepoint.c
 endif
 
+# interrupt.c's Linux x86-64 GCSIGNAL build: the other platforms and the
+# safepoint variant keep the C file.
+ifdef LISP_FEATURE_LINUX
+ifdef LISP_FEATURE_X86_64
+ifdef LISP_FEATURE_SB_THREAD
+ifdef LISP_FEATURE_GENERATIONAL
+ifdef LISP_FEATURE_IMMOBILE_SPACE
+ifdef LISP_FEATURE_RELOCATABLE_STATIC_SPACE
+ifdef LISP_FEATURE_C_STACK_IS_CONTROL_STACK
+ifndef LISP_FEATURE_SB_SAFEPOINT
+ifndef LISP_FEATURE_MARK_REGION_GC
+RUST_PORTED_SRC += interrupt.c
+endif
+endif
+endif
+endif
+endif
+endif
+endif
+endif
+endif
+
 # C that only a Rust build needs: the few things Rust cannot express, whose C
 # homes are otherwise ported and no longer compiled.  Not part of the C build,
 # where the originals still define them.
