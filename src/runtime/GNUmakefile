@@ -137,6 +137,11 @@ ifdef LISP_FEATURE_SB_THREAD
 # build keeps the C file.
 RUST_PORTED_SRC += dynbind.c
 endif
+ifndef LISP_FEATURE_WIN32
+# Unix wrap.c is entirely in rs/src/wrap.rs; the C file's remaining
+# implementations are win32-only (plus 32-bit/NetBSD time wrappers).
+RUST_PORTED_SRC += wrap.c
+endif
 ifneq ($(or $(LISP_FEATURE_SB_THREAD),$(LISP_FEATURE_X86_64)),)
 # funcall.c is ported for threaded and for x86-64 builds.  A build with
 # neither keeps the C file for its callback trampoline, which needs the
