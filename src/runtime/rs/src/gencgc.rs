@@ -37,11 +37,16 @@ use crate::offsets::{
     OFFSET_GENERATION__CUM_SUM_BYTES_ALLOCATED, OFFSET_GENERATION__GC_TRIGGER,
     OFFSET_GENERATION__MINIMUM_AGE_BEFORE_GC, OFFSET_GENERATION__NUM_GC,
     OFFSET_GENERATION__NUMBER_OF_GCS_BEFORE_PROMOTION, OFFSET_SIMPLE_FUN__INSTS,
-    OFFSET_SIMPLE_FUN__SELF, OFFSET_THREAD__BINDING_STACK_START,
-    OFFSET_THREAD__CONTROL_STACK_END, OFFSET_THREAD__CONTROL_STACK_START,
-    OFFSET_THREAD__NEXT, OFFSET_THREAD__STATE_WORD,
+    OFFSET_SIMPLE_FUN__SELF, OFFSET_THREAD__BINDING_STACK_POINTER,
+    OFFSET_THREAD__BINDING_STACK_START, OFFSET_THREAD__CONTROL_STACK_END,
+    OFFSET_THREAD__CONTROL_STACK_START, OFFSET_THREAD__LISP_THREAD, OFFSET_THREAD__NEXT,
+    OFFSET_THREAD__STATE_WORD, OFFSET_THREAD_INSTANCE__STARTUP_INFO,
     OFFSET_THREAD_STATE_WORD__CONTROL_STACK_GUARD_PAGE_PROTECTED,
-    FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX, REG_SP,
+    OFFSET_THREAD_STATE_WORD__STATE, OFFSET_CONS__CAR, OFFSET_CONS__CDR,
+    OFFSET_VECTOR__DATA, OFFSET_VECTOR__LENGTH_, NIL_SYMBOL_SLOTS_END_OFFSET,
+    NIL_SYMBOL_SLOTS_OFFSET, NSIG, STARTING_THREADS_VALUE_OFFSET,
+    STATIC_SPACE_OBJECTS_OFFSET, T_SYMBOL_SLOTS_END_OFFSET, T_SYMBOL_SLOTS_OFFSET,
+    TLS_GC_PIN_CODE_PAGES, FREE_TLS_INDEX_VALUE_OFFSET, FREE_INTERRUPT_CONTEXT_INDEX_TLSINDEX, REG_SP,
     OFFSET_CODE__DEBUG_INFO, OFFSET_PAGE__GEN, OFFSET_PAGE__SCAN_START_OFFSET_,
     OFFSET_PAGE__TYPE, OFFSET_PAGE__WORDS_USED, OPEN_REGION_PAGE_FLAG, PAGE_TYPE_BOXED, PAGE_TYPE_CODE,
     PAGE_TYPE_CONS, PAGE_TYPE_MASK, PAGE_TYPE_MIXED, PAGE_TYPE_SMALL_MIXED,
@@ -51,7 +56,8 @@ use crate::offsets::{
 use crate::gc_common::{gc_search_space3, page_address};
 use crate::support::{
     Lispobj, N_WORD_BYTES, fixnum_value, fixnump, gc_assert, header_widetag, instance_layout, is_cons_half,
-    is_lisp_pointer, layout_object, lose, native_pointer, nil, object_size, widetag_of,
+    forwarding_pointer_p, forwarding_pointer_value, is_lisp_pointer, layout_object, lose,
+    native_pointer, nil, object_size, widetag_of,
 };
 
 const PAGE_TYPE_UNBOXED_U32: c_int = PAGE_TYPE_UNBOXED as c_int;
@@ -106,11 +112,8 @@ unsafe extern "C" {
     static mut auto_gc_trigger: usize;
     static mut large_allocation: usize;
     static mut finalizer_thread_runflag: c_int;
-    fn garbage_collect_generation(
-        generation: c_char,
-        raise: c_int,
-        stackptr: *mut c_void,
-    );
+    static mut lisp_init_function: Lispobj;
+    fn gc_dispose_private_pages();
 }
 
 #[repr(C)]
@@ -3392,9 +3395,9 @@ pub unsafe extern "C" fn collect_garbage(last_gen: c_char) {
     }
 
     let approx = (&last_gen as *const c_char as usize) & !(N_WORD_BYTES - 1);
-    let approx = approx as *mut c_void;
+    let approx = approx as *mut Lispobj;
     if unsafe { pre_verify_gen_0 } != 0 {
-        unsafe { crate::gc_common::hexdump_and_verify_heap(approx.cast(), VERIFY_PRE_GC) };
+        unsafe { crate::gc_common::hexdump_and_verify_heap(approx, VERIFY_PRE_GC) };
     }
     if unsafe { gencgc_verbose } > 1 {
         libc::fprintf(crate::os_common::sb_stderr(), c"Pre-GC:\n".as_ptr());
@@ -3571,6 +3574,427 @@ pub unsafe extern "C" fn collect_garbage(last_gen: c_char) {
 static mut HIGH_WATER_MARK: c_int = 0;
 
 const VERIFY_PRE_GC: c_int = 1 << 5;
+const VERIFY_POST_GC: c_int = 1 << 6;
+
+
+unsafe fn thread_state(th: *mut c_void) -> u8 {
+    unsafe {
+        (th as *const u8)
+            .add(OFFSET_THREAD__STATE_WORD + OFFSET_THREAD_STATE_WORD__STATE)
+            .read()
+    }
+}
+
+fn functionp(obj: Lispobj) -> bool {
+    (obj & LOWTAG_MASK as Lispobj) == FUN_POINTER_LOWTAG as Lispobj
+}
+
+fn simple_vector_p(obj: Lispobj) -> bool {
+    is_lisp_pointer(obj)
+        && unsafe { widetag_of(native_pointer(obj)) } == SIMPLE_VECTOR_WIDETAG
+}
+
+unsafe fn vector_len(vector: Lispobj) -> usize {
+    // length_ is a tagged fixnum in a full word.
+    unsafe { *native_pointer(vector).add(OFFSET_VECTOR__LENGTH_).cast::<Lispobj>() >> 1 }
+}
+
+unsafe fn assert_regions_closed() {
+    let mut bits = 0usize;
+    let base = core::ptr::addr_of_mut!(gc_alloc_region).cast::<u8>();
+    let mut i = 0;
+    while i < 6 {
+        bits |= unsafe {
+            base.add(i * core::mem::size_of::<AllocRegion>() + OFFSET_ALLOC_REGION__START_ADDR)
+                .cast::<usize>()
+                .read()
+        };
+        i += 1;
+    }
+    gc_assert(bits == 0, b"allocation regions must be closed\0");
+}
+
+/// Garbage collect one generation.
+///
+/// # Safety
+///
+/// Called by collect_garbage with the world stopped.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn garbage_collect_generation(
+    generation: c_char,
+    raise: c_int,
+    cur_thread_approx_stackptr: *mut Lispobj,
+) {
+    if unsafe { gencgc_verbose } > 2 {
+        libc::fprintf(
+            crate::os_common::sb_stderr(),
+            c"BEGIN gc_gen(%d,%d)\n".as_ptr(),
+            generation as c_int,
+            raise,
+        );
+    }
+
+    gc_assert(
+        generation as c_int <= PSEUDO_STATIC_GENERATION as c_int,
+        b"generation out of range\0",
+    );
+    gc_assert(
+        raise == 0 || (generation as c_int) < HIGHEST_NORMAL_GENERATION as c_int,
+        b"the oldest generation cannot be raised\0",
+    );
+    gc_assert(
+        unsafe { crate::globals::weak_hash_tables }.is_null(),
+        b"weak hash tables survived the previous GC\0",
+    );
+    if raise == 0 {
+        gc_assert(
+            unsafe { generation_bytes_allocated_value(SCRATCH_GENERATION as c_char) } == 0,
+            b"scratch generation is not empty\0",
+        );
+    }
+
+    unsafe { crate::hopscotch::hopscotch_reset(core::ptr::addr_of_mut!(pinned_objects)) };
+
+    unsafe { pin_all_dynamic_space_code = 0 };
+    let mut th = crate::globals::all_threads;
+    while !th.is_null() {
+        if unsafe { thread_state(th) } != crate::offsets::STATE_DEAD as u8
+            && fixnum_value(unsafe { crate::alloc::read_tls(th, TLS_GC_PIN_CODE_PAGES) }) & 1 != 0
+        {
+            unsafe { pin_all_dynamic_space_code = 1 };
+            break;
+        }
+        th = unsafe { (th as *const u8).add(OFFSET_THREAD__NEXT).cast::<*mut c_void>().read() };
+    }
+
+    let original_alloc_generation = unsafe { gc_alloc_generation };
+    if (generation as c_int) < PSEUDO_STATIC_GENERATION as c_int {
+        unsafe {
+            from_space = generation;
+            new_space = if raise != 0 {
+                generation + 1
+            } else {
+                SCRATCH_GENERATION as c_char
+            };
+            gc_alloc_generation = new_space;
+        }
+        unsafe { reset_alloc_start_pages() };
+
+        if unsafe { pin_all_dynamic_space_code } != 0 {
+            let mut i = 0;
+            while i < unsafe { next_free_page } {
+                if unsafe { page_gen(i) } == unsafe { from_space }
+                    && is_code_type(unsafe { page_type_of(i) } as c_int)
+                    && unsafe { page_words_used(i) } != 0
+                {
+                    unsafe { *gc_page_pins.add(i as usize) = PAGE_PINNED };
+                }
+                i += 1;
+            }
+        }
+
+        unsafe { unprotect_oldspace() };
+    } else {
+        gc_assert(
+            unsafe { pin_all_dynamic_space_code } == 0,
+            b"pinning all code is unsupported in a full GC\0",
+        );
+        unsafe {
+            from_space = -1;
+            new_space = -1;
+        }
+        unsafe { crate::fullcgc::prepare_for_full_mark_phase() };
+    }
+
+    if unsafe { conservative_stack } {
+        let mut th = crate::globals::all_threads;
+        while !th.is_null() {
+            if unsafe { thread_state(th) } != crate::offsets::STATE_DEAD as u8 {
+                unsafe { scan_explicit_pins(th) };
+                // On x86-64 the control stack is the C stack and this is the
+                // non-precise stack scanner; no code-selective pinning is
+                // needed beyond it.
+                unsafe { conservative_stack_scan(th, generation, cur_thread_approx_stackptr) };
+            }
+            th = unsafe { (th as *const u8).add(OFFSET_THREAD__NEXT).cast::<*mut c_void>().read() };
+        }
+    }
+
+    let mut pin_list =
+        unsafe { *((crate::globals::STATIC_SPACE_START + STARTING_THREADS_VALUE_OFFSET) as *const Lispobj) };
+    while pin_list != nil() {
+        let cons = native_pointer(pin_list);
+        let thing = unsafe { *cons.add(OFFSET_CONS__CAR).cast::<Lispobj>() };
+        pin_list = unsafe { *cons.add(OFFSET_CONS__CDR).cast::<Lispobj>() };
+        if thing == 0 {
+            continue;
+        }
+        gc_assert(
+            (thing & LOWTAG_MASK as Lispobj) == INSTANCE_POINTER_LOWTAG as Lispobj,
+            b"starting-threads entry is not an instance\0",
+        );
+        let lispthread = (thing - INSTANCE_POINTER_LOWTAG as Lispobj) as *const u8;
+        let info = unsafe {
+            *lispthread
+                .add(OFFSET_THREAD_INSTANCE__STARTUP_INFO)
+                .cast::<Lispobj>()
+        };
+        if is_lisp_pointer(info) {
+            gc_assert(simple_vector_p(info), b"startup info is not a simple-vector\0");
+            gc_assert(unsafe { vector_len(info) } >= 1, b"empty startup info\0");
+            let fun = unsafe {
+                *native_pointer(info)
+                    .add(OFFSET_VECTOR__DATA)
+                    .cast::<Lispobj>()
+            };
+            gc_assert(functionp(fun), b"startup function is not a function\0");
+            unsafe {
+                pin_exact_root(fun);
+                pin_exact_root(thing);
+                pin_exact_root(info);
+            }
+        }
+    }
+
+    unsafe { refine_ambiguous_roots() };
+
+    if unsafe { gencgc_verbose } > 1 && compacting_p() {
+        unsafe { show_pinnedobj_count() };
+    }
+
+    if compacting_p() {
+        unsafe { move_pinned_pages_to_newspace() };
+    }
+
+    // Scavenge the Lisp functions of the interrupt handlers.
+    if compacting_p() {
+        unsafe {
+            crate::gc_common::scavenge(
+                core::ptr::addr_of_mut!(crate::interrupt::lisp_sig_handlers).cast::<Lispobj>(),
+                NSIG as isize,
+            )
+        };
+    } else {
+        unsafe {
+            crate::fullcgc::gc_mark_range(
+                core::ptr::addr_of_mut!(crate::interrupt::lisp_sig_handlers).cast::<Lispobj>(),
+                NSIG as core::ffi::c_long,
+            )
+        };
+    }
+
+    // Scavenge binding stacks and TLS.
+    let mut th = crate::globals::all_threads;
+    while !th.is_null() {
+        if unsafe { thread_state(th) } != crate::offsets::STATE_DEAD as u8 {
+            let start = unsafe {
+                (th as *const u8)
+                    .add(OFFSET_THREAD__BINDING_STACK_START)
+                    .cast::<*mut Lispobj>()
+                    .read()
+            };
+            let end = unsafe {
+                (th as *const u8)
+                    .add(OFFSET_THREAD__BINDING_STACK_POINTER)
+                    .cast::<*mut Lispobj>()
+                    .read()
+            };
+            unsafe {
+                crate::gc_common::bindingstack_vals_visit(
+                    start,
+                    end,
+                    if compacting_p() {
+                        None
+                    } else {
+                        Some(crate::fullcgc::gc_mark_obj)
+                    },
+                )
+            };
+
+            let from = unsafe { (th as *mut u8).add(OFFSET_THREAD__LISP_THREAD) }.cast::<Lispobj>();
+            let to = (static_symbol_value(FREE_TLS_INDEX_VALUE_OFFSET) as usize
+                + th as usize) as *mut Lispobj;
+            let nwords = ((to as usize - from as usize) / N_WORD_BYTES) as isize;
+            if compacting_p() {
+                unsafe { crate::gc_common::scavenge(from, nwords) };
+            } else {
+                unsafe { crate::fullcgc::gc_mark_range(from, nwords as core::ffi::c_long) };
+            }
+        }
+        th = unsafe { (th as *const u8).add(OFFSET_THREAD__NEXT).cast::<*mut c_void>().read() };
+    }
+
+    if compacting_p() {
+        unsafe {
+            crate::gc_common::heap_scavenge(
+                (crate::globals::STATIC_SPACE_START + T_SYMBOL_SLOTS_OFFSET) as *mut Lispobj,
+                (crate::globals::STATIC_SPACE_START + T_SYMBOL_SLOTS_END_OFFSET) as *mut Lispobj,
+            );
+            crate::gc_common::heap_scavenge(
+                (crate::globals::STATIC_SPACE_START + NIL_SYMBOL_SLOTS_OFFSET) as *mut Lispobj,
+                (crate::globals::STATIC_SPACE_START + NIL_SYMBOL_SLOTS_END_OFFSET) as *mut Lispobj,
+            );
+            crate::gc_common::heap_scavenge(
+                (crate::globals::STATIC_SPACE_START + STATIC_SPACE_OBJECTS_OFFSET) as *mut Lispobj,
+                crate::globals::static_space_free_pointer,
+            );
+        }
+
+        unsafe { crate::arena::gc_scavenge_arenas() };
+
+        unsafe {
+            crate::immobile_space::scavenge_immobile_roots(
+                generation + 1,
+                SCRATCH_GENERATION as c_char,
+            )
+        };
+        unsafe { scavenge_root_gens(generation + 1 + raise as c_char) };
+        unsafe { scavenge_pinned_ranges() };
+
+        if unsafe { lisp_init_function } != 0 {
+            unsafe { crate::gc_common::scavenge(core::ptr::addr_of_mut!(lisp_init_function), 1) };
+        }
+        if unsafe { crate::globals::lisp_package_vector } != 0 {
+            unsafe {
+                crate::gc_common::scavenge(
+                    core::ptr::addr_of_mut!(crate::globals::lisp_package_vector),
+                    1,
+                )
+            };
+        }
+        if unsafe { crate::alloc::alloc_profile_data } != 0 {
+            unsafe {
+                crate::gc_common::scavenge(
+                    core::ptr::addr_of_mut!(crate::alloc::alloc_profile_data),
+                    1,
+                )
+            };
+        }
+
+        // Enliven every page of code if SB-SPROF was used.
+        if unsafe { crate::globals::sb_sprof_enabled } != 0 {
+            let mut first = 0;
+            while first < unsafe { next_free_page } {
+                if unsafe { page_gen(first) } != unsafe { from_space }
+                    || !is_code_type(unsafe { page_type_of(first) } as c_int)
+                    || unsafe { page_words_used(first) } == 0
+                {
+                    first += 1;
+                    continue;
+                }
+                let mut last = first;
+                while !unsafe { page_ends_contiguous_block_p(last, from_space) } {
+                    last += 1;
+                }
+                gc_assert(
+                    unsafe { page_starts_contiguous_block_p(first) },
+                    b"SPROF code range does not start a block\0",
+                );
+                let mut where_ = page_address(first).cast::<Lispobj>();
+                let limit = unsafe {
+                    page_address(last)
+                        .cast::<Lispobj>()
+                        .add(page_words_used(last))
+                };
+                while where_ < limit {
+                    if unsafe { forwarding_pointer_p(where_.cast()) } {
+                        let copy = native_pointer(unsafe {
+                            forwarding_pointer_value(where_.cast())
+                        });
+                        where_ = unsafe { where_.add(object_size(copy as *mut usize) as usize) };
+                    } else {
+                        let nwords = unsafe { object_size(where_.cast::<usize>()) } as usize;
+                        if unsafe { widetag_of(where_.cast()) } == CODE_HEADER_WIDETAG
+                            && unsafe { *where_.add(1) } != 0
+                            && unsafe {
+                                crate::backtrace::code_serialno(where_.cast())
+                            } != 0
+                        {
+                            let mut ptr = make_lispobj(where_.cast(), OTHER_POINTER_LOWTAG);
+                            unsafe { crate::gc_common::scavenge(&mut ptr, 1) };
+                        }
+                        where_ = unsafe { where_.add(nwords) };
+                    }
+                }
+                first = last + 1;
+            }
+        }
+
+        unsafe { scavenge_newspace(new_space) };
+        if unsafe { save_lisp_gc_iteration } == 2 {
+            unsafe { finish_code_metadata() };
+        }
+
+        unsafe {
+            crate::gc_common::bindingstack_syms_fix();
+            crate::gc_common::smash_weak_pointers();
+            gc_dispose_private_pages();
+            crate::gc_common::cull_weak_hash_tables(
+                core::ptr::addr_of!(crate::gc_common::weak_ht_alivep_funs)
+                    .cast::<Option<unsafe extern "C" fn(Lispobj, Lispobj) -> c_int>>(),
+            );
+            crate::gc_common::scan_finalizers();
+            obliterate_nonpinned_words();
+            crate::immobile_space::sweep_immobile_space(raise);
+            assert_regions_closed();
+            crate::hopscotch::hopscotch_log_stats(
+                core::ptr::addr_of_mut!(pinned_objects),
+                c"pins".as_ptr().cast_mut(),
+            );
+            free_oldspace();
+        }
+
+        let g = generation as c_char;
+        if raise == 0 {
+            let mut i = 0;
+            while i < unsafe { next_free_page } {
+                if unsafe { page_gen(i) } == SCRATCH_GENERATION as c_char {
+                    unsafe { set_page_gen(i, generation) };
+                }
+                i += 1;
+            }
+            gc_assert(
+                unsafe { generation_bytes_allocated_value(g) } == 0,
+                b"collected generation is not empty\0",
+            );
+            unsafe {
+                *generation_bytes_allocated(g) =
+                    *generation_bytes_allocated(SCRATCH_GENERATION as c_char);
+                *generation_bytes_allocated(SCRATCH_GENERATION as c_char) = 0;
+            }
+        }
+
+        unsafe { reset_alloc_start_pages() };
+
+        let bytes = unsafe { generation_bytes_allocated_value(g) };
+        unsafe {
+            *generation_field(g, OFFSET_GENERATION__GC_TRIGGER).cast::<usize>() =
+                bytes + bytes_consed_between_gcs;
+            *generation_field(g, OFFSET_GENERATION__NUM_GC).cast::<c_int>() =
+                if raise != 0 {
+                    0
+                } else {
+                    1 + generation_num_gc(g)
+                };
+        }
+    } else {
+        unsafe { crate::fullcgc::execute_full_mark_phase() };
+        unsafe { crate::fullcgc::execute_full_sweep_phase() };
+    }
+
+    unsafe { dynspace_codeblob_tree_snapshot = 0 };
+    if generation as u8 >= unsafe { crate::globals::verify_gens } {
+        unsafe {
+            crate::gc_common::hexdump_and_verify_heap(
+                cur_thread_approx_stackptr,
+                VERIFY_POST_GC | ((generation as c_int) << 1) | raise,
+            )
+        };
+    }
+
+    unsafe { crate::globals::n_unboxed_instances = 0 };
+    unsafe { gc_alloc_generation = original_alloc_generation };
+}
 
 const LATERBLOCKSIZE: usize = 50000;
 

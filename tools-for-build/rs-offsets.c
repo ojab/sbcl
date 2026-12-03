@@ -166,6 +166,11 @@ int main(void)
                            + offsetof(struct symbol, value)));
     printf("#define RUST_SIZEOF_static_trailer_constants %lu\n",
            (unsigned long)sizeof(struct static_trailer_constants));
+    printf("#define RUST_STARTING_THREADS_VALUE_OFFSET %lu\n",
+           (unsigned long)((lispobj)STARTING_THREADS - LOWTAG_MASK - STATIC_SPACE_START
+                           + offsetof(struct symbol, value)));
+    printf("#define RUST_STATIC_SPACE_OBJECTS_OFFSET %lu\n",
+           (unsigned long)STATIC_SPACE_OBJECTS_OFFSET);
     printf("#define RUST_STATE_DEAD %d\n", STATE_DEAD);
     /* runtime.c's startup driver installs its interrupt handlers by these
      * numbers, which come from the OS headers rather than from a guess. */
