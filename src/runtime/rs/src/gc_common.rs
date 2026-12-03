@@ -980,6 +980,20 @@ pub unsafe extern "C" fn scavenge(start: *mut Lispobj, n_words: isize) -> isize 
     }
 }
 
+/// Scavenge the single object at WHERE, whose header word is HEADER.
+///
+/// # Safety
+///
+/// WHERE must point at a valid object header, and HEADER must be that
+/// header word.
+pub(crate) unsafe fn scavenge_object(where_: *mut Lispobj, header: Lispobj) -> isize {
+    debug_assert!(!where_.is_null(), "object must be non-null");
+    debug_assert_eq!(unsafe { *where_ }, header, "object header mismatch");
+    // SAFETY: per the contract; the scavenger for this widetag accepts objects
+    // of that type.
+    unsafe { scavtab[header_widetag(header) as usize].unwrap()(where_, header) }
+}
+
 /// `gc_scav_pair`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_scav_pair(where_: *mut Lispobj) {

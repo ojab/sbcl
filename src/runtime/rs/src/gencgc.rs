@@ -41,7 +41,7 @@ use crate::offsets::{
 };
 use crate::gc_common::{gc_search_space3, page_address};
 use crate::support::{
-    Lispobj, N_WORD_BYTES, fixnump, header_widetag, instance_layout, is_cons_half,
+    Lispobj, N_WORD_BYTES, fixnump, gc_assert, header_widetag, instance_layout, is_cons_half,
     is_lisp_pointer, layout_object, lose, native_pointer, nil, object_size, widetag_of,
 };
 
@@ -65,6 +65,8 @@ unsafe extern "C" {
         region: *mut c_void,
         page_type: c_int,
     ) -> Lispobj;
+    fn os_allocate(size: usize) -> *mut u8;
+    fn os_deallocate(addr: *mut u8, size: usize);
 }
 
 unsafe extern "C" {
@@ -82,6 +84,10 @@ unsafe extern "C" {
     static mut root_boxed_words_scanned: c_int;
     static mut root_vector_words_scanned: c_int;
     static mut root_mixed_words_scanned: c_int;
+    static mut gc_pin_count: c_int;
+    static mut gc_pinned_nwords: usize;
+    static mut gencgc_verbose: c_int;
+    static mut widetag_names: [*const core::ffi::c_char; 64];
 }
 
 #[repr(C)]
@@ -2673,6 +2679,365 @@ pub unsafe extern "C" fn zero_all_free_ranges() {
         unsafe { core::ptr::write_bytes(used_start, 0, end.offset_from(used_start) as usize) };
         i += 1;
     }
+}
+
+
+const SMALL_MAX_PINS: usize = 200;
+static mut SMALL_PINS_VECTOR: [Lispobj; SMALL_MAX_PINS] = [0; SMALL_MAX_PINS];
+static mut GC_FILTERED_PINS: *mut Lispobj = core::ptr::null_mut();
+static mut PINS_ALLOC_SIZE: usize = 0;
+
+unsafe fn widetag_name(index: usize) -> *const core::ffi::c_char {
+    let base = core::ptr::addr_of!(widetag_names).cast::<*const core::ffi::c_char>();
+    // SAFETY: INDEX is a widetag shifted by two, hence below the table length.
+    unsafe { base.add(index).read() }
+}
+
+unsafe fn adjust_gen_usage(page: c_int, bytes_moved: &mut usize) {
+    let from = unsafe { from_space };
+    let to = unsafe { new_space };
+    gc_assert(
+        unsafe { page_gen(page) == from },
+        b"pinned page is not in from_space\0",
+    );
+    *bytes_moved += unsafe { page_bytes_used(page) };
+    unsafe { set_page_gen(page, to) };
+}
+
+/// Coalesce ambiguous pins into object base addresses and discard bad keys.
+///
+/// # Safety
+///
+/// Called during a compacting collection after root scanning.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn refine_ambiguous_roots() {
+    let pre_deletion_count = unsafe { (*core::ptr::addr_of_mut!(pinned_objects)).count };
+    debug_assert!(pre_deletion_count >= 0);
+    unsafe { gc_pin_count = pre_deletion_count };
+    if pre_deletion_count == 0 {
+        return;
+    }
+
+    let workspace = if (pre_deletion_count as usize) < SMALL_MAX_PINS {
+        core::ptr::addr_of_mut!(SMALL_PINS_VECTOR).cast::<Lispobj>()
+    } else {
+        let size = align_up(
+            (pre_deletion_count as usize + 1) * N_WORD_BYTES,
+            crate::genesis::BACKEND_PAGE_BYTES as usize,
+        );
+        let allocated = unsafe { os_allocate(size) }.cast::<Lispobj>();
+        gc_assert(!allocated.is_null(), b"unable to allocate pin workspace\0");
+        unsafe { PINS_ALLOC_SIZE = size };
+        allocated
+    };
+    unsafe { GC_FILTERED_PINS = workspace };
+
+    let table = core::ptr::addr_of_mut!(pinned_objects);
+    let keys = unsafe { (*table).keys };
+    let max_key_index = unsafe { (*table).mask as c_int + (*table).hop_range - 1 };
+    let mut count = 0usize;
+    let mut index = max_key_index;
+    while index >= 0 {
+        let key = unsafe { *keys.add(index as usize) };
+        if key != 0 {
+            gc_assert(is_lisp_pointer(key), b"pin key is not a pointer\0");
+            // Preserve only object base addresses, including "false" pointers.
+            if listp(key) || unsafe { widetag_of(native_pointer(key)) } != SIMPLE_FUN_WIDETAG {
+                unsafe { *workspace.add(count) = key };
+                count += 1;
+            }
+        }
+        index -= 1;
+    }
+    unsafe { crate::gc_common::gc_heapsort_uwords(workspace, count as c_int) };
+
+    // For each run of keys sharing a page_scan_start, walk the heap once and
+    // intersect the visited objects with the sorted ambiguous roots.
+    let mut where_ = 0usize;
+    let mut previous_scan_start = 0usize;
+    let mut removed = false;
+    let mut index = 0usize;
+    while index < count {
+        let key = unsafe { *workspace.add(index) };
+        let key_addr = native_pointer(key) as usize;
+        let page = crate::gc_common::find_page_index(key_addr as *mut c_void);
+        gc_assert(page >= 0, b"pin is outside dynamic space\0");
+        let scan_start = unsafe { page_scan_start(page) } as usize;
+        if scan_start != previous_scan_start {
+            where_ = scan_start;
+            previous_scan_start = scan_start;
+        }
+        loop {
+            if where_ < key_addr {
+                let size = unsafe { object_size(where_ as *mut usize) };
+                gc_assert(size > 0, b"invalid object size in pin walk\0");
+                where_ += size as usize * N_WORD_BYTES;
+            } else if where_ == key_addr {
+                break;
+            } else {
+                unsafe { *workspace.add(index) = 0 };
+                removed = true;
+                break;
+            }
+        }
+        index += 1;
+    }
+
+    if removed {
+        let mut new_index = 0usize;
+        let mut index = 0usize;
+        while index < count {
+            let key = unsafe { *workspace.add(index) };
+            if key != 0 {
+                unsafe { *workspace.add(new_index) = key };
+                new_index += 1;
+            }
+            index += 1;
+        }
+        gc_assert(new_index < count, b"pin filtering removed nothing\0");
+        count = new_index;
+    }
+    unsafe { gc_pin_count = count as c_int };
+
+    if unsafe { gencgc_verbose } & 4 == 0 {
+        return;
+    }
+    libc::fprintf(
+        crate::os_common::sb_stderr(),
+        c"Sorted pin list (%d):\n".as_ptr(),
+        count as c_int,
+    );
+    const NCOLUMNS: usize = 4;
+    let nrows = count.div_ceil(NCOLUMNS);
+    let mut row = 0usize;
+    while row < nrows {
+        let mut col = 0usize;
+        while col < NCOLUMNS {
+            let index = col * nrows + row;
+            if index < count {
+                let key = unsafe { *workspace.add(index) };
+                let obj = native_pointer(key) as *mut Lispobj;
+                let word = unsafe { *obj };
+                let mut description = [0u8; 24];
+                // SAFETY: DESCRIPTION is large enough for the short literal.
+                unsafe {
+                    libc::strcpy(description.as_mut_ptr().cast(), c"cons".as_ptr());
+                }
+                if crate::gc_common::is_header(word) {
+                    let name = unsafe { widetag_name((header_widetag(word) >> 2) as usize) };
+                    // SAFETY: the format and arguments agree, and the buffer is
+                    // large enough to truncate safely.
+                    unsafe {
+                        libc::snprintf(
+                            description.as_mut_ptr().cast(),
+                            description.len(),
+                            c"%s,%ldw".as_ptr(),
+                            name,
+                            object_size(obj) as libc::c_long,
+                        );
+                    }
+                }
+                libc::fprintf(
+                    crate::os_common::sb_stderr(),
+                    c" %lx: %-24s".as_ptr(),
+                    obj as usize as libc::c_ulong,
+                    description.as_ptr(),
+                );
+            }
+            col += 1;
+        }
+        libc::fputc(b'\n' as c_int, crate::os_common::sb_stderr());
+        row += 1;
+    }
+}
+
+/// Scavenge the objects named by the refined pin list.
+///
+/// # Safety
+///
+/// Called after refine_ambiguous_roots with a valid filtered pin list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scavenge_pinned_ranges() {
+    debug_assert!(
+        unsafe { gc_pin_count } == 0 || !unsafe { GC_FILTERED_PINS }.is_null(),
+        "pin list is present but has no storage"
+    );
+    let mut nwords = 0usize;
+    let mut i = 0;
+    while i < unsafe { gc_pin_count } {
+        let key = unsafe { *GC_FILTERED_PINS.add(i as usize) };
+        gc_assert(is_lisp_pointer(key), b"filtered pin is not a pointer\0");
+        let obj = native_pointer(key) as *mut Lispobj;
+        if listp(key) {
+            nwords += unsafe { crate::gc_common::scavenge(obj, 2) } as usize;
+        } else {
+            let header = unsafe { *obj };
+            nwords += unsafe { crate::gc_common::scavenge_object(obj, header) } as usize;
+        }
+        i += 1;
+    }
+    unsafe { gc_pinned_nwords = nwords };
+}
+
+/// Deposit FILLER_WIDETAG objects covering dead regions.
+///
+/// # Safety
+///
+/// FROM..TO must be an ordered range of dead objects in one GC page.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn deposit_filler(from: *mut core::ffi::c_char, to: *mut core::ffi::c_char) {
+    let start = from as usize;
+    let end = to as usize;
+    let nbytes = end.wrapping_sub(start);
+    if nbytes == 0 {
+        return;
+    }
+    gc_assert(nbytes < isize::MAX as usize, b"negative filler range\0");
+    let mut nwords = nbytes >> crate::support::WORD_SHIFT;
+    gc_assert(nwords - 1 <= 0x7f_ffff, b"filler object is too large\0");
+    let page = crate::gc_common::find_page_index(from.cast());
+    gc_assert(page >= 0, b"filler is outside dynamic space\0");
+    gc_assert(
+        crate::gc_common::find_page_index((end - 1) as *mut c_void) == page,
+        b"filler spans multiple pages\0",
+    );
+
+    let page_type = unsafe { page_type_of(page) };
+    if page_type as u32 == PAGE_TYPE_BOXED as u32 {
+        // SAFETY: the range is writable and nbytes bytes long.
+        unsafe { core::ptr::write_bytes(start as *mut u8, 0, nbytes) };
+    }
+    // SAFETY: START is aligned for a lispobj and lies in the page.
+    unsafe { *(start as *mut Lispobj) = make_filler_header(nwords) };
+
+    if page_type as u32 == PAGE_TYPE_BOXED as u32
+        || page_type as u32 == PAGE_TYPE_CONS as u32
+        || page_type as u32 == PAGE_TYPE_SMALL_MIXED as u32
+    {
+        let last_card = unsafe { crate::gc_common::addr_to_card_index(end - 1) };
+        let mut card_start = start;
+        while unsafe { crate::gc_common::addr_to_card_index(card_start) } != last_card {
+            card_start = align_down(
+                card_start,
+                crate::genesis::GENCGC_CARD_BYTES as usize,
+            ) + crate::genesis::GENCGC_CARD_BYTES as usize;
+            nwords = (end - card_start) >> crate::support::WORD_SHIFT;
+            // SAFETY: CARD_START is a card-aligned address before END.
+            unsafe { *(card_start as *mut Lispobj) = make_filler_header(nwords) };
+        }
+    }
+}
+
+/// Replace dead objects on partially pinned pages with fillers.
+///
+/// # Safety
+///
+/// Called during a compacting collection after pinned ranges are scavenged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obliterate_nonpinned_words() {
+    if unsafe { gc_pin_count } == 0 {
+        return;
+    }
+    let keys = unsafe { GC_FILTERED_PINS };
+    debug_assert!(!keys.is_null(), "pin count without pin storage");
+    let n_pins = unsafe { gc_pin_count } as usize;
+    // A sentinel avoids a boundary test on the last iteration; the
+    // workspace always has room for one extra word.
+    unsafe { *keys.add(n_pins) = !0usize };
+
+    let page_bytes = GENCGC_PAGE_BYTES as usize;
+    let mut fill_from = align_down(unsafe { *keys }, page_bytes);
+    let mut bytes_moved = 0usize;
+    let mut i = 0usize;
+    while i < n_pins {
+        let obj = native_pointer(unsafe { *keys.add(i) }) as *mut Lispobj;
+        let begin_page = crate::gc_common::find_page_index(obj.cast());
+        gc_assert(begin_page >= 0, b"pin is outside dynamic space\0");
+        // Cover the dead range preceding this object.
+        unsafe { deposit_filler(fill_from as *mut core::ffi::c_char, obj.cast()) };
+        if fill_from == align_down(obj as usize, page_bytes) {
+            unsafe { adjust_gen_usage(begin_page, &mut bytes_moved) };
+            // The scan start must not reach back into oldspace pages that
+            // are about to be freed.
+            unsafe { set_page_scan_start_offset(begin_page, 0) };
+        }
+
+        let nwords = unsafe { object_size(obj) } as usize;
+        gc_assert(nwords > 0, b"pinned object has no size\0");
+        let obj_end = obj as usize + nwords * N_WORD_BYTES;
+        let end_page = crate::gc_common::find_page_index((obj_end - 1) as *mut c_void);
+        gc_assert(end_page >= begin_page, b"pinned object spans backwards\0");
+        if end_page > begin_page {
+            let scan_start = unsafe { page_scan_start(begin_page) } as usize;
+            let mut index = begin_page + 1;
+            while index <= end_page {
+                let offset = page_address(index) as usize - scan_start;
+                unsafe { set_page_scan_start_offset(index, offset) };
+                unsafe { adjust_gen_usage(index, &mut bytes_moved) };
+                index += 1;
+            }
+        }
+
+        let obj_end_pageaddr = align_down(obj_end - 1, page_bytes);
+        let next_key = unsafe { *keys.add(i + 1) };
+        if next_key < obj_end_pageaddr + page_bytes {
+            // The next pin starts on the same page this object ends on.
+            fill_from = obj_end;
+        } else {
+            let used_end = obj_end_pageaddr + unsafe { page_bytes_used(end_page) };
+            unsafe { deposit_filler(obj_end as *mut core::ffi::c_char, used_end as *mut core::ffi::c_char) };
+            fill_from = align_down(next_key, page_bytes);
+        }
+        i += 1;
+    }
+
+    unsafe {
+        *generation_bytes_allocated(from_space) -= bytes_moved as u64;
+        *generation_bytes_allocated(new_space) += bytes_moved as u64;
+    }
+
+    if unsafe { PINS_ALLOC_SIZE } != 0 {
+        unsafe { os_deallocate(GC_FILTERED_PINS.cast(), PINS_ALLOC_SIZE) };
+        unsafe {
+            GC_FILTERED_PINS = core::ptr::null_mut();
+            gc_pin_count = 0;
+            PINS_ALLOC_SIZE = 0;
+        }
+    }
+}
+
+/// Print a breakdown of pinned large and small objects.
+///
+/// # Safety
+///
+/// Called during a compacting collection with a valid page table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn show_pinnedobj_count() {
+    let from = unsafe { from_space };
+    let mut nwords: c_int = 0;
+    let mut n_pinned_largeobj: c_int = 0;
+    let mut page: c_int = 0;
+    while page < unsafe { next_free_page } {
+        if unsafe { page_gen(page) } == from
+            && unsafe { *gc_page_pins.add(page as usize) } != 0
+            && unsafe { page_single_obj_p(page) }
+        {
+            nwords += unsafe { page_words_used(page) } as c_int;
+            if unsafe { page_starts_contiguous_block_p(page) } {
+                n_pinned_largeobj += 1;
+            }
+        }
+        page += 1;
+    }
+    let small = unsafe { (*core::ptr::addr_of_mut!(pinned_objects)).count };
+    libc::fprintf(
+        crate::os_common::sb_stderr(),
+        c"/pinned objects(g%d): large=%d (%d words), small=%d\n".as_ptr(),
+        from as c_int,
+        n_pinned_largeobj,
+        nwords,
+        small,
+    );
 }
 
 #[cfg(test)]

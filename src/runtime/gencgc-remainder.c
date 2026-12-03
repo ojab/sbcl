@@ -93,10 +93,8 @@ unsigned char *gc_page_pins;
 unsigned char *gc_card_mark;
 int root_boxed_words_scanned, root_vector_words_scanned, root_mixed_words_scanned;
 // Filtered pins include code but not simple-funs,
-// and must not include invalid pointers.
-static lispobj* gc_filtered_pins;
-static int pins_alloc_size;
-static int gc_pin_count;
+// and must not include invalid pointers.  Their storage lives in Rust.
+int gc_pin_count;
 struct hopscotch_table pinned_objects;
 
 /* This is always 0 except during gc_and_save() */
@@ -163,24 +161,6 @@ int page_cards_all_marked_nonsticky(page_index_t page) {
 /*
  * miscellaneous heap functions
  */
-
-static void show_pinnedobj_count()
-{
-    page_index_t page;
-    int nwords = 0;
-    int n_pinned_largeobj = 0;
-    for (page = 0; page < next_free_page; ++page) {
-        if (page_table[page].gen == from_space && gc_page_pins[page]
-                && page_single_obj_p(page)) {
-            nwords += page_words_used(page);
-            if (page_starts_contiguous_block_p(page))
-                ++n_pinned_largeobj;
-        }
-    }
-    fprintf(stderr,
-            "/pinned objects(g%d): large=%d (%d words), small=%d\n",
-            from_space, n_pinned_largeobj, nwords, pinned_objects.count);
-}
 
 /* Work through the pages and add up the number of bytes used for the
  * given generation. */
@@ -285,6 +265,10 @@ extern page_index_t scan_mixed_root_cards(page_index_t, generation_index_t);
 extern void scavenge_root_gens(generation_index_t);
 extern void scan_explicit_pins(struct thread*);
 extern bool obj_gen_lessp(lispobj, generation_index_t);
+extern void refine_ambiguous_roots(void);
+extern void scavenge_pinned_ranges(void);
+extern void obliterate_nonpinned_words(void);
+extern void show_pinnedobj_count(void);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -521,128 +505,7 @@ int lowtag_ok_for_page_type(__attribute__((unused)) lispobj ptr,
  * from the list of pins that were not legal object addresses,
  * but passed through all the filters in conservative_root_p.
  */
-#define SMALL_MAX_PINS 200
-static uword_t small_pins_vector[SMALL_MAX_PINS];
-
 uword_t gc_pinned_nwords;
-static void refine_ambiguous_roots()
-{
-    void gc_heapsort_uwords(uword_t*, int);
-
-    int pre_deletion_count = pinned_objects.count;
-    gc_pin_count = pre_deletion_count;
-    if (pre_deletion_count == 0) return;
-
-    /* We need a place to sort the keys of pinned_objects. If the key count is small,
-     * use the small_pins vector; otherwise grab some memory via mmap */
-    lispobj* workspace;
-    if (pre_deletion_count < SMALL_MAX_PINS) { // leave room for sentinel at end
-        workspace = small_pins_vector;
-    } else {
-        pins_alloc_size = ALIGN_UP((pre_deletion_count+1)*N_WORD_BYTES, BACKEND_PAGE_BYTES);
-        workspace = (lispobj*)os_allocate(pins_alloc_size);
-        gc_assert(workspace);
-    }
-    gc_filtered_pins = workspace; // needed for obliterate_nonpinned_words
-    lispobj key;
-    int count = 0, index;
-    for_each_hopscotch_key(index, key, pinned_objects) {
-        gc_assert(is_lisp_pointer(key));
-        // Preserve only the object base addresses, including any "false" pointers.
-        if (listp(key) || widetag_of(native_pointer(key)) != SIMPLE_FUN_WIDETAG)
-            workspace[count++] = key;
-    }
-    gc_heapsort_uwords(workspace, count);
-    /* Algorithm:
-     * for each group of keys with the same page_scan_start
-     *   - scan the heap at the indicated start address
-     *   - "intersect" the list of objects visited with the list of
-     *     ambiguous roots (this is easy because the keys are sorted)
-     *   - change any missed key to 0 as we go
-     */
-    lispobj *where = 0, // as is tradition
-            *previous_scan_start = 0;
-    int removed = 0;
-    for (index = 0 ; index < count ; ++index) {
-        lispobj* key = native_pointer(workspace[index]);
-        lispobj* scan_start = page_scan_start(find_page_index(key));
-        if (scan_start != previous_scan_start) where = previous_scan_start = scan_start;
-        /* Scan forward from 'where'. This does not need a termination test based
-         * on page_bytes_used because we know that 'key' was in-bounds for its page.
-         * Therefore at least as many bytes are in use on the page as are needed
-         * to enclose 'where'. If the next object we would visit is beyond it,
-         * then we're done; the key was not found */
-        while (1) {
-            if (where < key) {
-                where += object_size(where);
-            } else if (where == key) {
-                break;
-            } else { // 'where' went past the key, so the key is bad
-                workspace[index] = 0;
-                removed = 1;
-                break;
-            }
-        }
-    }
-    // Delete any 0s
-    if (removed) {
-        int new_index = 0;
-        for (index = 0 ; index < count; ++index) {
-            key = workspace[index];
-            if (key) workspace[new_index++] = key;
-        }
-        gc_assert(new_index < count);
-        count = new_index;
-    }
-    gc_pin_count = count;
-    if (!(gencgc_verbose & 4)) return;
-    // Print in multiple columns to fit more on a screen
-    // and sort like 'ls' (down varying fastest)
-    char description[24];
-    fprintf(stderr, "Sorted pin list (%d):\n", count);
-    const int ncolumns = 4;
-    int nrows = ALIGN_UP(count,ncolumns) / ncolumns;
-    int row, col;
-    for (row = 0; row < nrows; ++row) {
-        for (col = 0; col < ncolumns; ++col) {
-            int index = col * nrows + row;
-            if (index < count) {
-                lispobj* obj = native_pointer(workspace[index]);
-                lispobj word = *obj;
-                strcpy(description, "cons");
-                if (is_header(word))
-                    snprintf(description, sizeof description, "%s,%ldw",
-                             widetag_names[header_widetag(word)>>2],
-                             (long)object_size(obj));
-                fprintf(stderr, " %"OBJ_FMTX": %-24s", (uword_t)obj, description);
-            }
-        }
-        putc('\n', stderr);
-    }
-}
-
-/* After scavenging of the roots is done, we go back to the pinned objects
- * and look within them for pointers. */
-static void
-scavenge_pinned_ranges()
-{
-    int i;
-    lispobj key;
-    sword_t nwords = 0;
-    for (i = 0; i < gc_pin_count; ++i) {
-        key = gc_filtered_pins[i];
-        gc_assert(is_lisp_pointer(key));
-        lispobj* obj = native_pointer(key);
-        if (listp(key)) {
-            scavenge(obj, 2);
-            nwords += 2;
-        } else {
-            lispobj header = *obj;
-            nwords += scavtab[header_widetag(header)](obj, header);
-        }
-    }
-    gc_pinned_nwords = nwords;
-}
 
 /* visit_freed_objects() was designed to support post-GC actions such as
  * recycling of unused symbol TLS indices. However, I could not make this work
@@ -725,147 +588,6 @@ void visit_freed_objects(char __attribute__((unused)) *start,
         }
     }
 #endif
-}
-
-/* Deposit a FILLER_WIDETAG object covering one or more dead objects.
- * If using more than 1 card per page, scavenge_root_gens() is able to scan
- * some pages without aligning to object boundaries. For that to work,
- * it must not accidentally see a raw word or leftover garbage.
- * Note that while CONS and SMALL_MIXED pages never have card-spanning objects,
- * deposit_filler() deals with the "mirror image" of the pinned objects,
- * hence it might get a card-spanning filler. It has to do something to ensure
- * that no card will see garbage if scanned from its base address.
- * To achieve that, an extra filler may be needed at the start of any spanned card.
- * The sizes of extra fillers don't have to sum up to the total filler size.
- * They serve the vital purpose of getting descriptors_scavenge() to skip a
- * portion of the card they're on, but those fillers are never visited in a
- * heap walk that steps by object from a page's page_scan_start.
- * The final filler must be the correct size, so any algorithm that achieves
- * the desired end result is OK */
-void deposit_filler(char* from, char* to) {
-    sword_t nbytes = to - from;
-    if (!nbytes) return;
-    gc_assert(nbytes > 0);
-    sword_t nwords = nbytes >> WORD_SHIFT;
-    gc_assert((nwords - 1) <= 0x7FFFFF);
-    page_index_t page = find_page_index(from);
-    gc_assert(find_page_index(to-1) == page);
-
-    /* With boxed pages, clobbering stale object headers guarantees that any word satisfying
-     * widetag_good_for_boxed_page_p is live. This makes it trivial to detect stack words that
-     * point to objects without having to iterate from page_scan_start looking for a match.
-     * We could walk the dead range with precision, stomping on only the headers words, however
-     * using a blunt tool is ok too, so just zero-fill. Stepping by objects at this point is
-     * tricky because forwarded resized objects leave a gap at their old size, not their new
-     * size. After zero-filling, we also place a filler object.
-     */
-    if (page_table[page].type == PAGE_TYPE_BOXED) memset(from, 0, nbytes);
-
-    *(lispobj*)from = make_filler_header(nwords);
-    long unsigned last_card;
-    switch (page_table[page].type) {
-    case PAGE_TYPE_BOXED:
-    case PAGE_TYPE_CONS:
-    case PAGE_TYPE_SMALL_MIXED:
-        last_card = addr_to_card_index(to-1);
-        while (addr_to_card_index(from) != last_card) {
-            from = PTR_ALIGN_DOWN(from, GENCGC_CARD_BYTES) + GENCGC_CARD_BYTES;
-            nwords = (to - from) >> WORD_SHIFT;
-            *(lispobj*)from = make_filler_header(nwords);
-        }
-    }
-}
-
-/* Deposit filler objects on small object pinned pages.
- * Also ensure that no scan_start_offset points to a page in
- * oldspace that will be freed.
- */
-static void obliterate_nonpinned_words()
-{
-    if (!gc_pin_count) return;
-
-#define page_base(x) ALIGN_DOWN(x, GENCGC_PAGE_BYTES)
-// This macro asserts that space accounting happens exactly
-// once per affected page (a page with any pins, no matter how many)
-#define adjust_gen_usage(i) \
-            gc_assert(page_table[i].gen == from_space); \
-            bytes_moved += page_bytes_used(i); \
-            page_table[i].gen = new_space
-
-    lispobj* keys = gc_filtered_pins;
-    int n_pins = gc_pin_count;
-    // Store a sentinel at the end.
-    // It is safe to write one more word than there are pins.
-    keys[n_pins] = ~(uword_t)0;
-
-    // Each pinned object begets two ranges of bytes to be turned into filler:
-    // - the range preceding it back to its page start or predecessor object
-    // - the range after it, up to the lesser of page bytes used or successor object
-
-    // Prime the loop
-    uword_t fill_from = page_base(keys[0]);
-    os_vm_size_t bytes_moved = 0; // i.e. virtually moved
-    int i;
-
-    for (i = 0; i < n_pins; ++i) {
-        lispobj* obj = native_pointer(keys[i]);
-        page_index_t begin_page_index = find_page_index(obj);
-        // Create a filler object occupying space from 'fill_from' up to but
-        // excluding 'obj'.
-        deposit_filler((char*)fill_from, (char*)obj);
-        if (fill_from == page_base((uword_t)obj)) {
-            adjust_gen_usage(begin_page_index);
-            // This pinned object started a new page of pins.
-            // scan_start must not see any page prior to this page,
-            // as those might be in oldspace and about to be marked free.
-            set_page_scan_start_offset(begin_page_index, 0);
-        }
-        // If 'obj' spans pages, move its successive page(s) to newspace and
-        // ensure that those pages' scan_starts point at the same address
-        // that this page's scan start does, which could be this page or earlier.
-        sword_t nwords = object_size(obj);
-        uword_t obj_end = (uword_t)(obj + nwords); // non-inclusive address bound
-        page_index_t end_page_index = find_page_index((char*)obj_end - 1); // inclusive bound
-
-        if (end_page_index > begin_page_index) {
-            char *scan_start = page_scan_start(begin_page_index);
-            page_index_t index;
-            for (index = begin_page_index + 1; index <= end_page_index; ++index) {
-                set_page_scan_start_offset(index,
-                                           addr_diff(page_address(index), scan_start));
-                adjust_gen_usage(index);
-            }
-        }
-        // Compute page base address of last page touched by this obj.
-        uword_t obj_end_pageaddr = page_base(obj_end - 1);
-        // See if there's another pinned object on this page.
-        // There is always a next object, due to the sentinel.
-        if (keys[i+1] < obj_end_pageaddr + GENCGC_PAGE_BYTES) {
-            // Next object starts within the same page.
-            fill_from = obj_end;
-        } else {
-            /* Next pinned object does not start on the same page this obj ends on.
-             * Any bytes following 'obj' up to its page end are garbage.
-             * The reason we don't merely reduce the page_bytes_used is that decreasing
-             * the grand total bytes allocated had a tendency to delay triggering the
-             * next GC. This phenomenon was especially bad if the only pinned objects
-             * were at the start of a page, as it caused the entire rest of the page to
-             * be unusable. :SMALLOBJ-AUTO-GC-TRIGGER from rev dfddbc8a tests this */
-            deposit_filler((char*)obj_end,
-                           (char*)obj_end_pageaddr + page_bytes_used(end_page_index));
-            fill_from = page_base(keys[i+1]);
-        }
-    }
-    generations[from_space].bytes_allocated -= bytes_moved;
-    generations[new_space].bytes_allocated += bytes_moved;
-#undef adjust_gen_usage
-#undef page_base
-    if (pins_alloc_size) {
-        os_deallocate((char*)gc_filtered_pins, pins_alloc_size);
-        gc_filtered_pins = 0;
-        gc_pin_count = 0;
-        pins_alloc_size = 0;
-    }
 }
 
 /* Add 'object' to the hashtable, and if the object is a code component,
