@@ -699,16 +699,24 @@ int main(void)
      * literals, so that a change in gc-tables.h is picked up here.
      */
     {
-        uword_t leaf = 0, specialized = 0;
+        uword_t leaf = 0, specialized = 0, boxed_good = 0;
         int widetag;
-        for (widetag = 0; widetag < 256; widetag += 4) {
+        /* Real widetags are 1 mod 4.  The predicates use the shift count
+         * widetag>>2 except for specialized_vector_widetag_p, which also
+         * checks the low bound; testing the actual values keeps all three
+         * masks indexed the same way. */
+        for (widetag = 1; widetag < 256; widetag += 4) {
             if (leaf_obj_widetag_p(widetag)) leaf |= 1UL << (widetag >> 2);
             if (specialized_vector_widetag_p(widetag))
                 specialized |= 1UL << (widetag >> 2);
+            if (widetag_good_for_boxed_page_p(widetag))
+                boxed_good |= 1UL << (widetag >> 2);
         }
         printf("#define RUST_LEAF_OBJ_WIDETAG_MASK 0x%lxLU\n", (unsigned long)leaf);
         printf("#define RUST_SPECIALIZED_VECTOR_WIDETAG_MASK 0x%lxLU\n",
                (unsigned long)specialized);
+        printf("#define RUST_WIDETAG_GOOD_FOR_BOXED_PAGE_MASK 0x%lxLU\n",
+               (unsigned long)boxed_good);
     }
 
     OFFSET(binary_node, uw_key);

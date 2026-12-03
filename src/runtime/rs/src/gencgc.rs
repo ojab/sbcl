@@ -20,9 +20,11 @@
 use core::ffi::{c_char, c_int, c_void};
 
 use crate::genesis::{
-    CODE_HEADER_WIDETAG, CONS_SIZE, FUNCALLABLE_INSTANCE_WIDETAG, GENCGC_CARD_BYTES,
-    GENCGC_PAGE_BYTES, GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT, HIGHEST_NORMAL_GENERATION,
-    INSTANCE_POINTER_LOWTAG, LOWTAG_MASK,
+    BIGNUM_WIDETAG, CODE_HEADER_WIDETAG, COMPLEX_BASE_STRING_WIDETAG, CONS_SIZE, FILLER_WIDETAG,
+    FUNCALLABLE_INSTANCE_WIDETAG, FUN_POINTER_LOWTAG, GENCGC_CARD_BYTES, GENCGC_PAGE_BYTES,
+    GENCGC_CARD_SHIFT, GENCGC_PAGE_SHIFT, HIGHEST_NORMAL_GENERATION,
+    LIST_POINTER_LOWTAG, LOWTAG_MASK, OTHER_IMMEDIATE_0_LOWTAG, OTHER_POINTER_LOWTAG,
+    SIMPLE_VECTOR_WIDETAG, WIDETAG_MASK,
 };
 use crate::offsets::{
     FREE_PAGE_FLAG, GENCGC_PAGE_WORDS, LARGE_OBJECT_SIZE, MAX_CONSES_PER_PAGE,
@@ -37,7 +39,8 @@ use crate::offsets::{
 };
 use crate::gc_common::{gc_search_space3, page_address};
 use crate::support::{
-    Lispobj, N_WORD_BYTES, is_lisp_pointer, lose, nil, object_size, widetag_of,
+    Lispobj, N_WORD_BYTES, is_cons_half, is_lisp_pointer, lose, native_pointer, nil,
+    object_size, widetag_of,
 };
 
 const PAGE_TYPE_UNBOXED_U32: c_int = PAGE_TYPE_UNBOXED as c_int;
@@ -116,6 +119,9 @@ pub static mut record_new_regions_below: c_int = 0;
 
 #[unsafe(no_mangle)]
 pub static mut dynspace_codeblob_tree_snapshot: Lispobj = 0;
+
+#[unsafe(no_mangle)]
+pub static mut pin_all_dynamic_space_code: c_int = 0;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1193,7 +1199,7 @@ pub unsafe extern "C" fn search_dynamic_space(pointer: *mut c_void) -> *mut Lisp
         };
         if node != nil() {
             let found = unsafe {
-                *((node - INSTANCE_POINTER_LOWTAG as Lispobj + 8) as *const *mut Lispobj)
+                *((node - BINARY_NODE_LOWTAG + 8) as *const *mut Lispobj)
             };
             let widetag = unsafe { widetag_of(found.cast()) };
             if widetag != CODE_HEADER_WIDETAG && widetag != FUNCALLABLE_INSTANCE_WIDETAG {
@@ -1219,4 +1225,263 @@ pub unsafe extern "C" fn search_dynamic_space(pointer: *mut c_void) -> *mut Lisp
         unsafe { page_scan_start(page_index).cast() }
     };
     gc_search_space(start, pointer)
+}
+
+const AMBIGUOUS_POINTER: Lispobj = 1;
+// binary_node is a struct instance, and INSTANCE() strips its 3 lowtag bits.
+const BINARY_NODE_LOWTAG: Lispobj = 3;
+
+fn lowtag_of(obj: Lispobj) -> u32 {
+    (obj & LOWTAG_MASK as Lispobj) as u32
+}
+
+fn make_lispobj(ptr: *const u8, lowtag: u32) -> Lispobj {
+    ptr as Lispobj | lowtag as Lispobj
+}
+
+fn listp(obj: Lispobj) -> bool {
+    lowtag_of(obj) == LIST_POINTER_LOWTAG
+}
+
+fn other_immediate_lowtag_p(header: Lispobj) -> bool {
+    (lowtag_of(header) & 3) == OTHER_IMMEDIATE_0_LOWTAG
+}
+
+fn compute_lispobj(base: *const Lispobj) -> Lispobj {
+    let widetag = unsafe { *base } & WIDETAG_MASK as Lispobj;
+    // SAFETY: the generated table has one entry per widetag byte.
+    let lowtag = crate::gc_common::widetag_lowtag[widetag] & LOWTAG_MASK as u8;
+    make_lispobj(base.cast(), lowtag as u32)
+}
+
+fn widetag_good_for_boxed_page_p(widetag: u32) -> bool {
+    (crate::offsets::WIDETAG_GOOD_FOR_BOXED_PAGE_MASK >> (widetag >> 2)) & 1 != 0
+}
+
+fn specialized_vector_widetag_p(widetag: u32) -> bool {
+    (crate::offsets::SPECIALIZED_VECTOR_WIDETAG_MASK >> (widetag >> 2)) & 1 != 0
+}
+
+fn instruction_ptr_p(pointer: *mut c_char, start: *mut Lispobj) -> bool {
+    // SAFETY: START is an object start.
+    unsafe {
+        widetag_of(start.cast()) == CODE_HEADER_WIDETAG
+            && pointer as usize >= crate::gc_common::code_text_start(start) as usize
+    }
+}
+
+fn plausible_tag_p(addr: Lispobj) -> bool {
+    // SAFETY: ADDR is within a page whose used bytes cover it.
+    unsafe {
+        if listp(addr) {
+            let cons = native_pointer(addr).cast::<Lispobj>();
+            let car = *cons;
+            let cdr = *cons.add(1);
+            return is_cons_half(car) && is_cons_half(cdr) && car != Lispobj::MAX;
+        }
+        let widetag = widetag_of(native_pointer(addr));
+        other_immediate_lowtag_p(widetag as Lispobj)
+            && lowtag_of(addr)
+                == (crate::gc_common::widetag_lowtag[widetag as usize] & LOWTAG_MASK as u8) as u32
+    }
+}
+
+fn lowtag_ok_for_page_type(ptr: Lispobj, page_type: c_int) -> bool {
+    if lowtag_of(ptr) == LIST_POINTER_LOWTAG {
+        page_type == PAGE_TYPE_CONS_U32
+    } else {
+        page_type != PAGE_TYPE_CONS_U32
+    }
+}
+
+fn potential_largeobj_p(widetag: u32) -> bool {
+    widetag == BIGNUM_WIDETAG
+        || widetag == CODE_HEADER_WIDETAG
+        || (SIMPLE_VECTOR_WIDETAG..COMPLEX_BASE_STRING_WIDETAG).contains(&widetag)
+}
+
+fn compacting_p() -> bool {
+    unsafe { from_space >= 0 }
+}
+
+fn immune_set_memberp(page: c_int) -> bool {
+    unsafe {
+        page_gen(page) as c_int != from_space as c_int
+            || (*gc_page_pins.add(page as usize) != 0
+                && (page_single_obj_p(page)
+                    || (is_code_type(page_type_of(page) as c_int)
+                        && pin_all_dynamic_space_code != 0)))
+    }
+}
+
+/// Conservative root filter: return 0, AMBIGUOUS_POINTER, or a tagged
+/// pointer that must be pinned.
+///
+/// # Safety
+///
+/// ADDR_PAGE_INDEX must be the page containing ADDR and must not be -1.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn conservative_root_p(addr: Lispobj, addr_page_index: c_int) -> Lispobj {
+    debug_assert!(addr_page_index >= 0);
+    debug_assert!(addr_page_index < unsafe { page_table_pages });
+    let page_type = unsafe { page_type_of(addr_page_index) as c_int };
+    let enforce_lowtag = !is_code_type(page_type);
+    if (addr & (GENCGC_PAGE_BYTES as usize - 1))
+        >= unsafe { page_bytes_used(addr_page_index) }
+        || (!is_lisp_pointer(addr) && enforce_lowtag)
+        || (compacting_p() && immune_set_memberp(addr_page_index))
+    {
+        return 0;
+    }
+    debug_assert_eq!(page_type & OPEN_REGION_FLAG, 0);
+
+    if unsafe { page_single_obj_p(addr_page_index) } {
+        let object_start = unsafe { page_scan_start(addr_page_index).cast::<Lispobj>() };
+        let widetag = unsafe { widetag_of(object_start.cast()) };
+        let tagged = make_lispobj(object_start.cast(), OTHER_POINTER_LOWTAG);
+        if instruction_ptr_p(addr as *mut c_char, object_start)
+            || (potential_largeobj_p(widetag) && tagged == addr)
+        {
+            return tagged;
+        }
+        return 0;
+    }
+
+    if is_code_type(page_type) {
+        let object_start = unsafe { search_dynamic_space(addr as *mut c_void) };
+        debug_assert!(!object_start.is_null(), "code pointer not found");
+        let widetag = unsafe { widetag_of(object_start.cast()) };
+        let tagged = make_lispobj(object_start.cast(), OTHER_POINTER_LOWTAG);
+        if widetag == CODE_HEADER_WIDETAG {
+            if instruction_ptr_p(addr as *mut c_char, object_start) || tagged == addr {
+                return tagged;
+            }
+            return 0;
+        }
+        if widetag == FUNCALLABLE_INSTANCE_WIDETAG {
+            let fun = make_lispobj(object_start.cast(), FUN_POINTER_LOWTAG);
+            let start = object_start as Lispobj;
+            if (addr >= start + 2 * N_WORD_BYTES as Lispobj
+                && addr < start + 4 * N_WORD_BYTES as Lispobj)
+                || addr == start + N_WORD_BYTES as Lispobj
+                || addr == fun
+            {
+                return fun;
+            }
+        }
+        return 0;
+    }
+
+    if page_type == PAGE_TYPE_BOXED_U32 {
+        let native = native_pointer(addr);
+        let widetag = unsafe { widetag_of(native) };
+        if other_immediate_lowtag_p(widetag as Lispobj)
+            && widetag_good_for_boxed_page_p(widetag)
+            && compute_lispobj(native.cast()) == addr
+        {
+            return addr;
+        }
+        return 0;
+    }
+
+    if unsafe { widetag_of(native_pointer(addr)) } != FILLER_WIDETAG
+        && lowtag_ok_for_page_type(addr, page_type)
+        && plausible_tag_p(addr)
+    {
+        return AMBIGUOUS_POINTER;
+    }
+    0
+}
+
+/// Resolve an ambiguous pointer to a large object in dynamic space.
+///
+/// # Safety
+///
+/// PAGE must be the page containing WORD.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dynamic_space_obj_from_ambiguous_ptr(
+    word: *mut c_void,
+    page: c_int,
+) -> Lispobj {
+    debug_assert!(page >= 0 && page < unsafe { page_table_pages });
+    debug_assert_eq!(crate::gc_common::find_page_index(word), page);
+    let object = unsafe { conservative_root_p(word as Lispobj, page) };
+    if object != 0 {
+        if object != AMBIGUOUS_POINTER {
+            return object;
+        }
+        let found = unsafe { search_dynamic_space(word) };
+        if !found.is_null()
+            && unsafe { widetag_of(found.cast()) } != FILLER_WIDETAG
+            && compute_lispobj(found) == word as Lispobj
+        {
+            return word as Lispobj;
+        }
+    }
+    0
+}
+
+/// Shrink and/or retype a large vector or bignum during root pinning.
+///
+/// # Safety
+///
+/// WHERE is the object at FIRST_PAGE and NWORDS is its current size.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maybe_adjust_large_object(
+    obj: *mut Lispobj,
+    first_page: c_int,
+    nwords: isize,
+) {
+    debug_assert!(!obj.is_null(), "object must not be null");
+    debug_assert!(first_page >= 0 && first_page < unsafe { page_table_pages });
+    debug_assert!(nwords > 0, "object must occupy at least one word");
+    let widetag = unsafe { widetag_of(obj.cast()) };
+    let page_type = if widetag == SIMPLE_VECTOR_WIDETAG {
+        SINGLE_FLAG | PAGE_TYPE_MIXED_U32
+    } else if specialized_vector_widetag_p(widetag) || widetag == BIGNUM_WIDETAG {
+        SINGLE_FLAG | PAGE_TYPE_UNBOXED_U32
+    } else {
+        return;
+    };
+    let bytes_freed = unsafe { adjust_obj_ptes(first_page, nwords, from_space, page_type) };
+    unsafe {
+        *generation_bytes_allocated(from_space) -= bytes_freed as u64;
+        bytes_allocated -= bytes_freed;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::genesis::{
+        INSTANCE_POINTER_LOWTAG, LIST_POINTER_LOWTAG, SIMPLE_ARRAY_NIL_WIDETAG,
+        SIMPLE_ARRAY_WIDETAG, SIMPLE_BIT_VECTOR_WIDETAG, SIMPLE_VECTOR_WIDETAG,
+    };
+
+    #[test]
+    fn cons_pages_only_take_list_pointers() {
+        let list = LIST_POINTER_LOWTAG as Lispobj;
+        let instance = INSTANCE_POINTER_LOWTAG as Lispobj;
+        assert!(lowtag_ok_for_page_type(list, PAGE_TYPE_CONS_U32));
+        assert!(!lowtag_ok_for_page_type(list, PAGE_TYPE_MIXED_U32));
+        assert!(!lowtag_ok_for_page_type(instance, PAGE_TYPE_CONS_U32));
+        assert!(lowtag_ok_for_page_type(instance, PAGE_TYPE_MIXED_U32));
+    }
+
+    #[test]
+    fn specialized_vector_mask_uses_the_widetag_shift() {
+        assert!(specialized_vector_widetag_p(SIMPLE_ARRAY_NIL_WIDETAG));
+        assert!(specialized_vector_widetag_p(SIMPLE_BIT_VECTOR_WIDETAG));
+        assert!(!specialized_vector_widetag_p(SIMPLE_ARRAY_WIDETAG));
+        assert!(!specialized_vector_widetag_p(SIMPLE_VECTOR_WIDETAG));
+        assert!(!specialized_vector_widetag_p(0));
+    }
+
+    #[test]
+    fn large_object_predicate_covers_the_c_macro() {
+        assert!(potential_largeobj_p(BIGNUM_WIDETAG));
+        assert!(potential_largeobj_p(CODE_HEADER_WIDETAG));
+        assert!(potential_largeobj_p(SIMPLE_VECTOR_WIDETAG));
+        assert!(!potential_largeobj_p(FILLER_WIDETAG));
+    }
 }

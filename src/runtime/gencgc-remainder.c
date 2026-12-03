@@ -262,6 +262,9 @@ extern pthread_mutex_t free_pages_lock;
 extern uword_t adjust_obj_ptes(page_index_t first_page, sword_t nwords,
                                generation_index_t new_gen, int new_allocated);
 extern lispobj dynspace_codeblob_tree_snapshot;
+extern lispobj conservative_root_p(lispobj addr, page_index_t addr_page_index);
+extern lispobj dynamic_space_obj_from_ambiguous_ptr(void* word, page_index_t page);
+extern void maybe_adjust_large_object(lispobj* where, page_index_t first_page, sword_t nwords);
 #include "private-cons.inc"
 
 /* Find a new region with room for at least the given number of bytes.
@@ -418,7 +421,7 @@ extern void add_new_area(page_index_t first_page, size_t offset, size_t size);
  * A non-large-object page that is marked "pinned" does not suffice
  * to be considered entirely pinned if it contains other than code.
  */
-int pin_all_dynamic_space_code;
+extern int pin_all_dynamic_space_code;
 static inline int immune_set_memberp(page_index_t page)
 {
     return (page_table[page].gen != from_space)
@@ -493,201 +496,6 @@ int lowtag_ok_for_page_type(__attribute__((unused)) lispobj ptr,
  * in conservative_root_p what the intent is.
  */
 #define AMBIGUOUS_POINTER 1
-#if !GENCGC_IS_PRECISE
-// Return the starting address of the object containing 'addr'
-// if and only if the object is one which would be evacuated from 'from_space'
-// were it allowed to be either discarded as garbage or moved.
-// 'addr_page_index' is the page containing 'addr' and must not be -1.
-// Return 0 if there is no such object - that is, if addr is past the
-// end of the used bytes, or its pages are not in 'from_space' etc.
-static lispobj conservative_root_p(lispobj addr, page_index_t addr_page_index)
-{
-    /* quick check 1: Address is quite likely to have been invalid. */
-    struct page* page = &page_table[addr_page_index];
-    bool enforce_lowtag = !is_code(page->type);
-
-    if ((addr & (GENCGC_PAGE_BYTES - 1)) >= page_bytes_used(addr_page_index) ||
-        (!is_lisp_pointer(addr) && enforce_lowtag) ||
-        (compacting_p() && immune_set_memberp(addr_page_index)))
-        return 0;
-    gc_assert(!(page->type & OPEN_REGION_PAGE_FLAG));
-
-    /* If this page can hold only one object, the test is very simple.
-     * Code pages allow random interior pointers, but only a correctly
-     * tagged pointer to the boxed words. Tagged interior pointers to SIMPLE-FUNs
-     * are just as good as any untagged instruction pointer. */
-    if (page_single_obj_p(addr_page_index)) {
-        lispobj* object_start = page_scan_start(addr_page_index);
-        int widetag = widetag_of(object_start);
-        if (instruction_ptr_p((char*)addr, object_start) ||
-            (potential_largeobj_p(widetag) &&
-             // Conveniently all potential largeobjs are OTHER_POINTER
-             make_lispobj(object_start, OTHER_POINTER_LOWTAG) == addr))
-            return make_lispobj(object_start, OTHER_POINTER_LOWTAG);
-        return 0;
-    }
-
-    /* For pages of code:
-     * - we can't enforce a particular lowtag on the pointer.
-     * - we have to find the object base, because pinning a code object
-     *   pins its embedded simple-funs and vice-versa.
-     * I don't know what to think about pointing to filler objects.
-     * It seems like a bad idea, but what if Lisp code does that?
-     * Can it crash if we free the page? I'll assume we're fine
-     * unless someone can show otherwise */
-    if (is_code(page->type)) {
-        lispobj* object_start = search_dynamic_space((void*)addr);
-        /* This search must not fail. We've already verified that the
-         * pointer is within range for its page. */
-        gc_assert(object_start);
-        switch (widetag_of(object_start)) {
-        case CODE_HEADER_WIDETAG:
-            /* If 'addr' points anywhere beyond the boxed words, it's valid
-             * (i.e. allow it even if an incorrectly tagged pointer to a simple-fun header)
-             * FIXME: Do we want to allow pointing at the untagged base address too?
-             * It'll find a key in the codeblob tree, but why would Lisp have the
-             * untagged pointer and expect it to be a strong reference? */
-            if (instruction_ptr_p((void*)addr, object_start)
-                || addr == make_lispobj(object_start, OTHER_POINTER_LOWTAG))
-                return make_lispobj(object_start, OTHER_POINTER_LOWTAG);
-            return 0;
-#ifdef LISP_FEATURE_X86_64
-        case FUNCALLABLE_INSTANCE_WIDETAG:
-            // Allow any of these to pin a funcallable instance:
-            //  - pointer to embedded machine instructions
-            //  - untagged pointer to trampoline word
-            //  - correctly tagged pointer
-            if ((addr >= (uword_t)(object_start+2) && addr < (uword_t)(object_start+4))
-                || addr == (lispobj)(object_start+1)
-                || addr == make_lispobj(object_start, FUN_POINTER_LOWTAG))
-                return make_lispobj(object_start, FUN_POINTER_LOWTAG);
-            return 0;
-#endif
-        }
-        return 0;
-    }
-
-    /* Boxed pages are especially easy to handle: a pointer that points to a word holding a
-     * good widetag where compute_lispobj reconstructs the pointer in 'addr' is accepted
-     * as an unambiguous pointer, even if accidentally taking raw bits to be a descriptor.
-     * The putative object header can safely be read even if it turns out
-     * that the pointer is not valid, because 'addr' was in bounds for the page.
-     */
-    if (page->type == PAGE_TYPE_BOXED) {
-        unsigned char widetag = widetag_of(native_pointer(addr));
-        if (other_immediate_lowtag_p(widetag) && widetag_good_for_boxed_page_p(widetag)
-            && compute_lispobj(native_pointer(addr)) == addr)
-            return addr;
-        return 0;
-    }
-    /* For all other page types, the pointer's lowtag and widetag must correspond.
-     * Note that this can falsely pass if looking at the interior of an unboxed
-     * array that masquerades as a Lisp object header by random chance. */
-    if (widetag_of(native_pointer(addr)) != FILLER_WIDETAG
-        && lowtag_ok_for_page_type(addr, page->type)
-        && plausible_tag_p(addr)) return AMBIGUOUS_POINTER;
-    return 0;
-}
-#elif defined LISP_FEATURE_MIPS || defined LISP_FEATURE_PPC64 || defined LISP_FEATURE_PPC
-/* Consider interior pointers to code as roots.
- * But most other pointers are *unambiguous* conservative roots.
- * This is not "less conservative" per se, than the non-precise code,
- * because it's actually up to the user of this predicate to decide whehther
- * the control stack as a whole is scanned for objects to pin.
- * The so-called "precise" code should generally NOT scan the stack,
- * and not call this on stack words.
- * Anyway, this code isn't as performance-critical as the x86 variant,
- * so it's not worth trying to optimize out the search for the object */
-static lispobj conservative_root_p(lispobj addr, page_index_t addr_page_index)
-{
-    struct page* page = &page_table[addr_page_index];
-
-    // quick check: within from_space and within page usage
-    if ((addr & (GENCGC_PAGE_BYTES - 1)) >= page_bytes_used(addr_page_index) ||
-        (compacting_p() && immune_set_memberp(addr_page_index)))
-        return 0;
-    gc_assert(!(page->type & OPEN_REGION_PAGE_FLAG));
-
-    /* Find the containing object, if any
-     * This is slightly less quick than could be: if sticky_preserve_pointer() was
-     * called on the contents of a boxed register, then we know that the value is
-     * a properly tagged descriptor, and don't really need to "search" for an object.
-     * (And in fact we should rule out fixnums up front)
-     * Unfortunately sticky_preserve_pointer() does not inform conservative_root_p()
-     * whether the pointer is known good. So we need a slightly different interface
-     * to achieve that extra bit of efficiency */
-    lispobj* object_start = search_dynamic_space((void*)addr);
-    if (!object_start) return 0;
-
-    if (is_code(page->type))
-        return make_lispobj(object_start, OTHER_POINTER_LOWTAG);
-
-    /* Take special care not to return fillers. A real-world example:
-     * - a boxed register contains 0x528b4000
-     * - the object formerly at 0x528b4000 is a filler
-     * - compute_lispobj(0x528b4000) returns 0x528b4000 because LOWTAG_FOR_WIDETAG
-     *   says that FILLER_WIDTAG has a 0 lowtag.
-     *   compute_lispobj simply ORs in the 0 which gives back the original address
-     *   and that of course satisfies the equality test. */
-
-    // Correctly tagged pointer: ok
-    if (addr == compute_lispobj(object_start)
-        && widetag_of(object_start) != FILLER_WIDETAG)
-        return addr;
-    return 0;
-}
-#endif
-
-#ifdef LISP_FEATURE_X86_64
-lispobj dynamic_space_obj_from_ambiguous_ptr(void* word, page_index_t page)
-{
-
-    lispobj result = 0;
-    lispobj object = conservative_root_p((lispobj)word, page);
-    if (object) {
-        if (object != AMBIGUOUS_POINTER)
-            return object;
-        lispobj* found = search_dynamic_space(word);
-        if (found && widetag_of(found) != FILLER_WIDETAG
-            && compute_lispobj(found) == (lispobj)word)
-            result = (lispobj)word;
-    }
-    return result;
-}
-#endif
-
-/* Adjust large bignum and vector objects. This will adjust the
- * allocated region if the size has shrunk, and change boxed pages
- * into unboxed pages. The pages are not promoted here, and the
- * object is not added to the new_regions; this is really
- * only designed to be called from preserve_pointer(). Shouldn't fail
- * if this is missed, just may delay the moving of objects to unboxed
- * pages, and the freeing of pages. */
-static void
-maybe_adjust_large_object(lispobj* where, page_index_t first_page, sword_t nwords)
-{
-    int page_type;
-
-    /* Check whether it's a vector or bignum object. */
-    /* There is no difference between MIXED and BOXED for large objects,
-     * because in any event we'll use the large simple-vector optimization
-     * for root scavenging if applicable. */
-    lispobj widetag = widetag_of(where);
-    if (widetag == SIMPLE_VECTOR_WIDETAG)
-        page_type = SINGLE_OBJECT_FLAG | PAGE_TYPE_MIXED;
-#ifndef LISP_FEATURE_UBSAN
-    else if (specialized_vector_widetag_p(widetag) || widetag == BIGNUM_WIDETAG)
-        page_type = SINGLE_OBJECT_FLAG | PAGE_TYPE_UNBOXED;
-#endif
-    else
-        return;
-
-    os_vm_size_t bytes_freed =
-      adjust_obj_ptes(first_page, nwords, from_space, page_type);
-    generations[from_space].bytes_allocated -= bytes_freed;
-    bytes_allocated -= bytes_freed;
-}
-
 /* After scavenging of the roots is done, we go back to the pinned objects
  * and look within them for pointers. Additionally we delete any keys
  * from the list of pins that were not legal object addresses,

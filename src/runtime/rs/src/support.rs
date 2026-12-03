@@ -170,7 +170,7 @@ pub fn static_space_address(offset: usize) -> usize {
 /// element type, from the mask genesis gives them.
 pub fn specialized_vector_widetag_p(widetag: u8) -> bool {
     widetag >= 0x85
-        && (crate::offsets::SPECIALIZED_VECTOR_WIDETAG_MASK >> ((widetag as u32 - 0x80) >> 2))
+        && (crate::offsets::SPECIALIZED_VECTOR_WIDETAG_MASK >> (widetag as u32 >> 2))
             & 1
             != 0
 }
